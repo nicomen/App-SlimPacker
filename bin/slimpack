@@ -1,0 +1,144 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use File::Find;
+use Getopt::Long ();
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+use App::SlimPacker qw(process perl_switches inline_plugins);
+
+# Assemble a fatpacked (optionally minified) standalone Perl script:
+#   1. minify every .pm in <lib> (project sources) and <fatlib> (core modules)
+#   2. rewrite the boot program, inlining the Module::Pluggable plugin list
+#   3. emit shebang + %INC preamble + modules + boot program
+#
+# The boot program is a script file (pp-style) or -M/-m/-e/-E switches, just
+# like the perl binary. Run from the project root.
+
+my ($lib, $fatlib) = ('lib', 'fatlib');
+my $output = 'a.out';
+my $inline_plugins = 1;
+my $no_minify = 0;
+my (@m, @M, @e, @E);           # -m/-M/-e/-E, perl-binary style
+
+Getopt::Long::Configure('no_ignorecase');
+Getopt::Long::GetOptions(
+    'lib=s'             => \$lib,
+    'fatlib=s'          => \$fatlib,
+    'o|output=s'        => \$output,
+    'no-minify'         => \$no_minify,
+    'no-inline-plugins' => sub { $inline_plugins = 0 },
+    'm=s@'              => \@m,
+    'M=s@'              => \@M,
+    'e=s@'              => \@e,
+    'E=s@'              => \@E,
+    'help'              => \my $help,
+) or exit 2;
+
+my $USAGE = <<"USAGE";
+slimpack — build a fatpacked standalone Perl script (PAR::Packer pp style).
+
+Usage: slimpack [options] script
+       slimpack [options] -e/-E 'code' [-m/-M module ...]
+
+  script               boot script to bundle (ignored when -e/-E is given)
+  -m module            use module with no imports (like perl -m)
+  -M module[=list]     use module, optional import list or version (like perl -M)
+  -e CODE              code to bundle; may be repeated (like perl -e)
+  -E CODE              same, but enables all features (like perl -E)
+  -o, --output FILE    write the bundled script to FILE and chmod +x
+                       (default: a.out; use '-' for stdout)
+  --lib DIR            directory of project .pm sources   (default: lib)
+  --fatlib DIR         fatpacked core-module tree         (default: fatlib)
+  --no-minify          bundle modules and boot script verbatim, skipping the
+                       PPI comment/POD/whitespace/minification pass
+  --no-inline-plugins  keep Module::Pluggable as a runtime dependency instead
+                       of inlining the plugin class list into the boot script
+
+Reads every .pm under lib and fatlib (skipping missing dirs), minifies each
+via App::SlimPacker::process (renaming variables except in fatlib), inlines
+plugins() — see below — and writes the resulting script.
+
+By default, if the boot program contains 'use Module::Pluggable (...)', the
+search_path is read from its arguments and the matching plugin classes under
+lib are inlined into the plugins() call, so Module::Pluggable never needs to
+load. Pass --no-inline-plugins to keep it.
+USAGE
+
+if ($help) {
+    print $USAGE;
+    exit 0;
+}
+
+my $script = shift @ARGV;
+
+# -M/-m/-e/-E take precedence over a script file, like the perl binary
+my $boot_text;
+if (@e || @E) {
+    warn "slimpack: -e/-E given, ignoring script '$script'\n" if defined $script;
+    $boot_text = perl_switches(\@m, \@M, \@e, \@E);
+} elsif (defined $script) {
+    open my $fh, '<', $script or die "Cannot read boot script $script: $!";
+    my $content = do { local $/; <$fh> };
+    close $fh;
+    $boot_text = perl_switches(\@m, \@M, []) . $content;
+} else {
+    die "slimpack: missing boot script or -e/-E code\n\n$USAGE";
+}
+
+# Collect .pm files from fatlib/ and lib/
+my @pm_files;
+File::Find::find({ wanted => sub {
+    return unless /\.pm$/;
+    push @pm_files, $File::Find::name;
+}, no_chdir => 1 }, grep { -d } ($fatlib, $lib));
+
+my $strip_re = qr{^(?:\Q$lib\E|\Q$fatlib\E)/}x;
+
+my @modules;
+for my $path (sort @pm_files) {
+    open my $fh, '<', $path or die "Cannot read $path: $!";
+    my $src = do { local $/; <$fh> };
+    close $fh;
+    my $is_fatlib = ($path =~ m{^\Q$fatlib\E/});
+    my $out = $no_minify ? $src : process($src, rename => !$is_fatlib);
+    $out =~ s/^#!\S+//;
+    push @modules, $out;
+}
+
+my $main = $boot_text;
+$main = process($main) unless $no_minify;
+$main =~ s/^#!\S+//;
+$main =~ s{use lib[^;]+;}{}g;
+
+if ($inline_plugins) {
+    my %classes;
+    for my $path (@pm_files) {
+        next unless $path =~ m{^\Q$lib\E/};
+        (my $cp = $path) =~ s/$strip_re//;
+        $cp =~ s{/}{::}g;
+        $cp =~ s{\.pm$}{};
+        $classes{$cp} = 1;
+    }
+    $main = inline_plugins($main, \%classes);
+}
+
+my @inc_entries;
+for my $path (sort @pm_files) {
+    (my $k = $path) =~ s/$strip_re//;
+    push @inc_entries, $k;
+}
+
+my $out = "#!/usr/bin/perl\n";
+$out .= "BEGIN{" . join('', map { "\$INC{'$_'}=1;" } @inc_entries) . "}\n";
+$out .= $_ for @modules;
+$out .= $main;
+
+if ($output eq '-') {
+    print $out;
+} else {
+    open my $fh, '>', $output or die "Cannot write $output: $!";
+    print $fh $out;
+    close $fh;
+    chmod 0755, $output;
+}

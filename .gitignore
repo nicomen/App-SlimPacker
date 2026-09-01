@@ -1,0 +1,7 @@
+Makefile
+blib/
+pm_to_blib
+MYMETA.*
+*.tar.gz
+*.old
+nytprof.out

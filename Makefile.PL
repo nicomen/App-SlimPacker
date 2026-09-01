@@ -1,0 +1,18 @@
+use strict;
+use warnings;
+use ExtUtils::MakeMaker;
+
+WriteMakefile(
+    NAME          => 'App::SlimPacker',
+    VERSION_FROM  => 'lib/App/SlimPacker.pm',
+    ABSTRACT      => 'Fatpack-style bundler with PPI-based minification for standalone Perl scripts',
+    LICENSE       => 'artistic_2',
+    MIN_PERL_VERSION => '5.010',
+    EXE_FILES     => ['bin/slimpack'],
+    PREREQ_PM     => {
+        'PPI' => 0,
+    },
+    TEST_REQUIRES => {
+        'Test::More' => 0,
+    },
+);

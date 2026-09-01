@@ -1,0 +1,230 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use Test::More;
+use FindBin;
+use Cwd ();
+use File::Temp qw(tempdir);
+use File::Path qw(mkpath);
+
+use lib "$FindBin::Bin/../lib";
+
+my $LIB = "$FindBin::Bin/../lib";
+my $CLI = "$FindBin::Bin/../bin/slimpack";
+
+sub file_content {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "Cannot read $path: $!";
+    local $/;
+    my $c = <$fh>;
+    close $fh;
+    return $c;
+}
+
+my ($td, $td2);
+sub run_cli {
+    my @args = @_;
+    unshift @args, ('--lib', "$td/lib")    unless grep { $_ eq '--lib' } @args;
+    unshift @args, ('--fatlib', "$td/fatlib") unless grep { $_ eq '--fatlib' } @args;
+    my $cover = '';
+    if ($ENV{COVER_DB}) {
+        my $sel = join ',', '-silent,+select,App/SlimPacker', '+select,bin/slimpack';
+        $cover = qq{-MDevel::Cover=-db,$ENV{COVER_DB},$sel };
+    }
+    my $cmd = join ' ', (qq{'$^X'} . " -I'$LIB' $cover") . ("'$CLI'"), map { "'$_'" } @args;
+    my $out = `$cmd 2>&1`;
+    $out =~ s/^Devel::Cover:.*\n//mg;
+    my $rc  = $? >> 8;
+    return ($out, $rc);
+}
+
+sub write_fixture {
+    my ($path, $content) = @_;
+    open my $fh, '>', $path or die "Cannot write $path: $!";
+    print {$fh} $content;
+    close $fh;
+}
+
+{
+    $td  = tempdir(CLEANUP => 1);
+    $td2 = tempdir(CLEANUP => 1);
+    mkpath("$td/lib/App/Lab/Adapter/Sub");
+    mkpath("$td/bin");
+    mkpath("$td/fatlib");
+
+    write_fixture("$td/lib/App/MyMod.pm", <<'MOD');
+package App::MyMod;
+use strict; use warnings;
+# keep me
+sub greet {
+    my $who = shift;
+    return "hi " . $who;
+}
+1;
+MOD
+    write_fixture("$td/bin/myapp", <<'BOOT');
+#!/usr/bin/perl
+use lib 'lib';
+use App::MyMod;
+# boot comment
+print App::MyMod::greet('cli'), "\n";
+BOOT
+
+    mkpath("$td/lib/App/Lab/Adapter");
+    write_fixture("$td/lib/App/Lab/Adapter/A.pm", "package App::Lab::Adapter::A;\n1;\n");
+    write_fixture("$td/lib/App/Lab/Adapter/B.pm", "package App::Lab::Adapter::B;\n1;\n");
+    write_fixture("$td/lib/App/Lab/Adapter/Sub/C.pm", "package App::Lab::Adapter::Sub::C;\n1;\n");
+    write_fixture("$td/bin/lab", <<'LAB');
+use Module::Pluggable (
+    search_path => 'App::Lab::Adapter',
+);
+use strict; use warnings;
+print join(',', sort plugins()), "\n";
+LAB
+
+write_fixture("$td/fatlib/Std.pm", <<'FAT');
+package Std;
+# fatlib comment kept by convention
+use strict;
+my $fat_long_name = 1;
+sub fat { return $fat_long_name + 1 }
+1;
+FAT
+    my ($out, $rc, $c);
+
+    # -- plain bundle
+    ($out, $rc) = run_cli('-o', "$td/myapp_bundled", '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, 'build script exits 0';
+    ok -f "$td/myapp_bundled", 'output file created';
+    ok -x "$td/myapp_bundled", 'output file is executable';
+    $c = file_content("$td/myapp_bundled");
+    like $c, qr/^#!\/usr\/bin\/perl\n/, 'shebang first line';
+    like $c, qr/\$INC\{'App\/MyMod\.pm'\}=1;/, 'BEGIN %INC prefilled';
+    unlike $c, qr/# keep me/, 'module comments minified (default)';
+    unlike $c, qr/# boot comment/, 'program comments minified (default)';
+    unlike $c, qr/\$who/, 'short variable renamed (strings with it would block, fixture avoids that)';
+    unlike $c, qr/use lib/, 'use lib stripped from program';
+    is `"$td/myapp_bundled"`, "hi cli\n", 'bundled script runs standalone';
+
+    # -- output to stdout
+    ($out, $rc) = run_cli('-o', '-', '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, 'stdout build exits 0';
+    like $out, qr/^#!\/usr\/bin\/perl\n/, 'stdout build has shebang';
+
+    # -- default output a.out in cwd
+    my $prev = Cwd::getcwd;
+    chdir $td or die "chdir $td: $!";
+    ($out, $rc) = run_cli('--lib', "$td/lib", "$td/bin/myapp");
+    chdir $prev or die "chdir $prev: $!";
+    is $rc, 0, 'default-output build exits 0';
+    ok -f "$td/a.out", 'defaults to ./a.out';
+    unlink "$td/a.out";
+
+    # -- no-minify
+    ($out, $rc) = run_cli('-o', "$td/nm", '--no-minify', '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, '--no-minify build exits 0';
+    $c = file_content("$td/nm");
+    like $c, qr/# keep me/, '--no-minify keeps module comments';
+    like $c, qr/# boot comment/, '--no-minify keeps program comments';
+    like $c, qr/\$who/, '--no-minify keeps variable names';
+
+    # -- plugin inlining (default on)
+    ($out, $rc) = run_cli('-o', "$td/lab_bundled", '--lib', "$td/lib", "$td/bin/lab");
+    is $rc, 0, 'inline-plugins build exits 0';
+$c = file_content("$td/lab_bundled");
+like $c, qr/"App::Lab::Adapter::A","App::Lab::Adapter::B"/, 'plugin classes inlined, sorted, one level';
+my ($pluglist) = $c =~ /\bsort\s*\(\s*((?:"[^"]+")(?:\s*,\s*"[^"]+")*)\)/;
+is $pluglist, '"App::Lab::Adapter::A","App::Lab::Adapter::B"', 'exactly the one-level plugins inlined';
+unlike $c, qr/\Quse Module::Pluggable\E/, 'Module::Pluggable removed from bundle';
+is `"$td/lab_bundled"`, "App::Lab::Adapter::A,App::Lab::Adapter::B\n", 'inlined script runs without Module::Pluggable';
+
+    # -- no-inline-plugins
+    ($out, $rc) = run_cli('-o', "$td/nip", '--no-inline-plugins', '--lib', "$td/lib", "$td/bin/lab");
+    is $rc, 0, '--no-inline-plugins build exits 0';
+    $c = file_content("$td/nip");
+    like $c, qr/Module::Pluggable/, '--no-inline-plugins keeps Module::Pluggable';
+    like $c, qr/plugins\(\)/, '--no-inline-plugins keeps plugins() call';
+
+    # -- fatlib bundled verbatim; lib minified
+    ($out, $rc) = run_cli('-o', "$td/mix", '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, 'build with fatlib exits 0';
+    $c = file_content("$td/mix");
+    like $c, qr/package Std;/, 'fatlib module bundled';
+    unlike $c, qr/# fatlib comment/, 'fatlib comment stripped (still minified)';
+    like $c, qr/\$fat_long_name/, 'fatlib variables NOT renamed';
+    unlike $c, qr/package App::MyMod;.*?\$who/s, 'lib module minified (var renamed)';
+
+    # -- -e overrides positional script
+    ($out, $rc) = run_cli('-o', "$td/ovr", '-e', 'print qq(override )', "$td/bin/myapp");
+    is $rc, 0, '-e override build exits 0';
+    like $out, qr/ignoring script/, '-e warns about ignored script';
+    is `"$td/ovr"`, 'override ', '-e snippet wins over script';
+
+    # -- -M module prepended to script
+    ($out, $rc) = run_cli('-o', "$td/strict", '-M', 'strict', '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, '-M build exits 0';
+    is `"$td/strict"`, "hi cli\n", '-M script runs';
+    like file_content("$td/strict"), qr/use strict;\s*use App::MyMod;\s*print App::MyMod::greet\('cli'\),\s*/, '-M line prepended before boot script';
+
+    # -- -M list + -e program
+    ($out, $rc) = run_cli('-o', "$td/ul", '-M', 'List::Util=sum', '-e', 'print sum(1..100)');
+    is $rc, 0, '-M/-e program builds';
+my $ulc = file_content("$td/ul");
+like $ulc, qr/use List::Util qw\(sum\);\s*print sum\(1\.\.100\)/, '-M/-e both honored';
+is `"$td/ul"`, '5050', '-M List::Util=sum -e program runs';
+
+    # -- -E enables features
+    ($out, $rc) = run_cli('-o', "$td/sayb", '-E', 'say "bye";');
+    is $rc, 0, '-E program builds';
+    like file_content("$td/sayb"), qr/use feature qw\(:all\);\s*say "bye";/, '-E prepends feature pragma';
+    is `"$td/sayb"`, "bye\n", '-E program runs';
+
+    # -- multiple -m
+    ($out, $rc) = run_cli('-o', "$td/multi_m", '-m', 'Carp', '-m', 'strict', '-e', 'print qq(ok)');
+    is $rc, 0, 'multiple -m builds';
+    my $mc = file_content("$td/multi_m");
+    like $mc, qr/use Carp\(\);\s*use strict\(\);\s*print qq\(ok\)/, 'first -m as use X (); followed by second -m';
+    is `"$td/multi_m"`, 'ok', 'multiple -m program runs';
+
+    # -- bad option → Getopt fails, exit 2
+    ($out, $rc) = run_cli('--bogus-flag', '-o', "$td/x", '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 2, 'unknown option exits 2';
+    like $out, qr/Unknown option/, 'unknown option reported';
+
+    # -- missing program
+    ($out, $rc) = run_cli();
+    isnt $rc, 0, 'no script exits nonzero';
+    like $out, qr/missing boot script/, 'dies with usage';
+
+    # -- nonexistent script file
+    ($out, $rc) = run_cli('-o', "$td/x", '--lib', "$td/lib", "$td/nope.pl");
+    isnt $rc, 0, 'missing script file exits nonzero';
+    like $out, qr/Cannot read boot script/, 'reports unreadable boot script';
+
+    # -- unwritable output path
+    ($out, $rc) = run_cli('-o', "$td/nodir/out", '--lib', "$td/lib", "$td/bin/myapp");
+    isnt $rc, 0, 'unwritable output exits nonzero';
+    like $out, qr/Cannot write/, 'reports unwritable output';
+
+    # -- unreadable module file under lib
+    {
+        mkpath("$td2/lib/App");
+        write_fixture("$td2/lib/App/MyMod.pm", "package App::MyMod;\n1;\n");
+        my $unread = "$td2/lib/App/Locked.pm";
+        write_fixture($unread, "package App::Locked;\n1;\n");
+        chmod 0000, $unread;
+        ($out, $rc) = run_cli('-o', "$td2/x", '--lib', "$td2/lib", '--fatlib', "$td/fatlib", "$td/bin/myapp");
+        chmod 0644, $unread;
+        isnt $rc, 0, 'unreadable module exits nonzero';
+        like $out, qr/Cannot read/, 'reports unreadable module';
+    }
+
+    # -- help
+    ($out, $rc) = run_cli('--help');
+    is $rc, 0, '--help exits 0';
+    like $out, qr/Usage: slimpack/, '--help shows usage';
+}
+
+# second tempdir for error-path tests that mess with permissions
+
+done_testing;
