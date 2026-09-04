@@ -20,8 +20,8 @@ WriteMakefile(
     },
     META_MERGE       => {
         resources => {
-            repository => 'https://github.com/nicmendoza/App-SlimPacker',
-            bugtracker => 'https://github.com/nicmendoza/App-SlimPacker/issues',
+            repository => 'https://github.com/nicomen/App-SlimPacker',
+            bugtracker => 'https://github.com/nicomen/App-SlimPacker/issues',
         },
     },
 );

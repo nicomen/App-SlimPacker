@@ -5,61 +5,7 @@ use Test::More;
 use FindBin;
 
 use lib "$FindBin::Bin/../lib";
-use App::SlimPacker qw(process name_gen needs_space perl_switches plugin_search_paths inline_plugins module_deps);
-
-# ── perl_switches: -m / -M / -e / -E → program text ───────────────────────
-{
-    is perl_switches(['Foo'], [], [], []), "use Foo ();\n", '-m Foo → use Foo ();';
-    is perl_switches([], ['Foo'], [], []), "use Foo;\n",    '-M Foo → use Foo;';
-    is perl_switches([], ['Foo=bar,baz'], [], []), "use Foo qw(bar baz);\n", '-M Foo=bar,baz → use Foo qw(bar baz);';
-    is perl_switches([], ['Foo=5.010'], [], []), "use Foo 5.010;\n", '-M Foo=5.010 → use Foo 5.010;';
-    is perl_switches([], ['5.010'], [], []), "use 5.010;\n", '-M 5.010 → use 5.010;';
-    is perl_switches([], [], ['print 1;'], []), "print 1;\n", '-e CODE → code';
-    is perl_switches([], [], [], ['say q(hi);']), "use feature qw(:all);\nsay q(hi);\n", '-E CODE → feature on + code';
-    is perl_switches([], ['List::Util=sum'], ['print sum(1,2);'], []),
-       "use List::Util qw(sum);\nprint sum(1,2);\n", '-m/-M before -e code';
-}
-
-# ── plugin_search_paths ───────────────────────────────────────────────────
-{
-    my $p = plugin_search_paths('use Module::Pluggable (search_path => q{App::Foo});');
-    is_deeply $p, { 'App::Foo' => 1 }, 'scalar search_path found';
-    $p = plugin_search_paths(q{use Module::Pluggable (search_path => ['A::B','C::D'], require => 1);});
-    is_deeply $p, { 'A::B' => 1, 'C::D' => 1 }, 'arrayref search_path found';
-    $p = plugin_search_paths(q{use Module::Pluggable (search_path => "Dbl::Quoted");});
-    is_deeply $p, { 'Dbl::Quoted' => 1 }, 'double-quoted search_path found';
-    $p = plugin_search_paths('use Module::Pluggable (search_path => [q{Foo::A}, "Foo::B", q{Baz::C}]);');
-    is_deeply $p, { 'Foo::A' => 1, 'Foo::B' => 1, 'Baz::C' => 1 }, 'arrayref with mixed quote styles';
-    $p = plugin_search_paths('print 1;');
-    is_deeply $p, {}, 'no Module::Pluggable → empty';
-    $p = plugin_search_paths('use Module::Pluggable (inner => 1);');
-    is_deeply $p, {}, 'Module::Pluggable without search_path → empty';
-}
-
-# ── inline_plugins ─────────────────────────────────────────────────────────
-{
-    my $classes = {
-        'App::Foo::A'        => 1,
-        'App::Foo::B'        => 1,
-        'App::Foo::Deep::C'  => 1,   # nested → not a plugin (one level deep)
-        'App::Bar::X'        => 1,
-    };
-    my $boot = 'use Module::Pluggable (search_path => q{App::Foo});' . "\n" . 'my @p = plugins();';
-    my $out = inline_plugins($boot, $classes);
-    like $out, qr/\(\s*"App::Foo::A","App::Foo::B"\s*\)/, 'search_path inlined, sorted, one level only';
-    unlike $out, qr/Module::Pluggable/, 'use Module::Pluggable removed';
-    unlike $out, qr/App::Foo::Deep::C/, 'nested class not inlined';
-    like $out, qr/my \@p = /, 'rest of program preserved';
-    my $ary = inline_plugins('use Module::Pluggable (search_path => [q{App::Foo}, q{App::Bar}]);' . "\n" . 'my @p = plugins();', $classes);
-    like $ary, qr/"App::Bar::X"/,     'arrayref search_path matches both namespaces';
-    like $ary, qr/"App::Foo::A"/,     'arrayref search_path matches both namespaces';
-    like $ary, qr/require "App\/Foo\/A\.pm";/, 'inlined plugin gets a require to load it';
-    like $ary, qr/require "App\/Foo\/B\.pm";/, 'each inlined plugin gets its own require';
-    is inline_plugins('print 1;', $classes), 'print 1;', 'no Module::Pluggable → unchanged';
-    my $kept = inline_plugins('use Module::Pluggable ();' . "\n" . 'my @p = plugins();', $classes);
-    like $kept, qr/Module::Pluggable/, 'no search_path → Module::Pluggable kept';
-    like $kept, qr/plugins\(\)/,       'no search_path → plugins() untouched';
-}
+use App::SlimPacker qw(process name_gen needs_space);
 
 # ── name_gen ──────────────────────────────────────────────────────────────
 is name_gen(0),  'a',  'name_gen(0) = a';
@@ -216,6 +162,10 @@ sub nt { my ($c, $s) = @_; my $cl = "PPI::Token::$c"; no strict 'refs'; return $
     is needs_space(nt('Regexp','abc/'), nt('Symbol','$x')), 0, 'regexp + nonwc → none';
     # rule 2's A-true/B-false: sigil-ending left, non-word right
     is needs_space(nt('Symbol','$@'), nt('Word',';')), 0, 'sigil + nonwc → none';
+    # Cast rule: bare sigil ($, @, %) must not be glued to the token before it
+    is needs_space(nt('Symbol','$fh'), nt('Cast','$')), 1, 'sym+cast($) → space (prevents $$merge)';
+    is needs_space(nt('Symbol','$fh'), nt('Cast','@')), 1, 'sym+cast(@) → space (prevents @$merge)';
+    is needs_space(nt('Cast','$'), nt('Symbol','$src')), 0, 'cast+sym → no double-space (cast-sym stays glued)';
 }
 
 # ── process: empty source short-circuits ──────────────────────────────────
@@ -231,11 +181,14 @@ sub nt { my ($c, $s) = @_; my $cl = "PPI::Token::$c"; no strict 'refs'; return $
     unlike $out, qr/\$right_arg/, 'list-declared variable renamed';
 }
 
-# ── process: local declaration counts as a rename candidate ──────────────
+# ── process: local declaration is NOT a rename candidate ─────────────────
+# `local $x` may be the package global $PKG::x read via a qualified
+# reference elsewhere, so we conservatively leave it untouched. Only
+# `my` (a true file lexical) is renamed.
 {
     my $src = 'local $signal = 0; print $signal;';
     my $out = process($src);
-    unlike $out, qr/\$signal/, 'local variable renamed';
+    like $out, qr/\$signal/, 'local variable left unrenamed (may be a global)';
 }
 
 # ── process: repeated same-name declaration only renamed once ─────────────
@@ -295,6 +248,40 @@ sub nt { my ($c, $s) = @_; my $cl = "PPI::Token::$c"; no strict 'refs'; return $
     like $out, qr/\%map/, '\%map preserved (in string)';
 }
 
+# ── process: package-qualified globals NOT renamed ────────────────────────
+# `$Archive::Tar::WARN` is a cross-package global; renaming it to $p
+# inside the current file silently breaks Archive::Tar's own logic.
+{
+    my $src = 'local $Archive::Tar::WARN = 0; print $Archive::Tar::WARN;';
+    my $out = process($src);
+    like $out, qr/\$Archive::Tar::WARN/, 'package-qualified global not renamed';
+    unlike $out, qr/\$[a-z]{1,2}\b(?![.:])/, 'no short replacement used for package global';
+}
+
+# ── process: bare local globals NOT renamed (my is) ──────────────────────
+# `local $warn` creates/localises the package global $PKG::warn; a reader
+# via `$A::warn` must still resolve. Renaming it breaks that silently.
+# `my $warn` is a file lexical and IS safe to rename.
+{
+    my $src = "package A;\nlocal \$warn = \"hi\";\npackage main;\nprint \$A::warn, \"\\n\";\n1;\n";
+    my $out = process($src);
+    like $out, qr/\$warn/,        'bare local global NOT renamed';
+    like $out, qr/\$A::warn/,     'qualified read kept in sync';
+
+    # Runtime proof: original and minified print identical output.
+    require File::Temp;
+    my $run = sub {
+        my ($fh, $f) = File::Temp::tempfile(SUFFIX => '.pl');
+        print $fh $_[0]; close $fh or return "write-fail";
+        my $got = `$^X $f 2>&1`; unlink $f; return $got;
+    };
+    is $run->($out), $run->($src), 'minified local global prints identically to original';
+
+    my $my_src = "package A;\nmy \$warn = 1;\npackage main;\nprint \$warn;\n1;\n";
+    my $my_out = process($my_src);
+    unlike $my_out, qr/\$warn/, 'my package-lexical still renamed';
+}
+
 # ── process: no crash on empty source ─────────────────────────────────────
 {
     my $out = process("1;\n");
@@ -319,46 +306,6 @@ sub nt { my ($c, $s) = @_; my $cl = "PPI::Token::$c"; no strict 'refs'; return $
     my ($a1) = $out =~ /(\$[a-z]+)/;
     my @all = $out =~ /(\$[a-z]+)/g;
     ok scalar(@all) >= 2, 'multiple variables renamed';
-}
-
-# ── module_deps: use / require ─────────────────────────────────────────────
-{
-    my @d = module_deps('use App::Foo;');
-    is_deeply \@d, ['App::Foo'], 'use App::Foo → (App::Foo)';
-    @d = module_deps('use App::Foo 1.2; require Baz::Qux;');
-    is_deeply \@d, ['App::Foo', 'Baz::Qux'], 'use + require → (Foo, Qux)';
-}
-
-# ── module_deps: use parent / use base ─────────────────────────────────────
-{
-    my @d = module_deps('use parent qw(A::B C::D);');
-    is_deeply \@d, ['A::B', 'C::D'], 'use parent qw(A::B C::D)';
-    @d = module_deps('use base q{Z::Y};');
-    is_deeply \@d, ['Z::Y'], 'use base q{Z::Y}';
-}
-
-# ── module_deps: require "Foo/Bar.pm" string form ──────────────────────────
-{
-    my @d = module_deps('require "App/Saisons.pm";');
-    is_deeply \@d, ['App::Saisons'], 'require "App/Saisons.pm" → App::Saisons';
-}
-
-# ── module_deps: pragmas skipped ───────────────────────────────────────────
-{
-    my @d = module_deps('use strict; use warnings; use 5.010; use lib "lib";');
-    is_deeply \@d, [], 'pragmas and version deps → empty';
-}
-
-# ── module_deps: require 5.010 skipped ─────────────────────────────────────
-{
-    my @d = module_deps('require 5.010;');
-    is_deeply \@d, [], 'require 5.010 → empty';
-}
-
-# ── module_deps: empty source ──────────────────────────────────────────────
-{
-    my @d = module_deps('');
-    is_deeply \@d, [], 'empty source → empty deps';
 }
 
 done_testing;

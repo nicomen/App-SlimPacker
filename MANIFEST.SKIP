@@ -6,6 +6,7 @@
 ^MYMETA\.
 ^META\.
 ^MANIFEST\.SKIP$
+^MANIFEST\.bak$
 ^nytprof
 ^\.nytprof
 \.(tar\.gz|tgz|zip)$

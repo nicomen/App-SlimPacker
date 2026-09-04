@@ -80,20 +80,30 @@ sub cmd_pack {
 # resolving each from its real @INC path. Recurses into any dependency of those
 # modules that is loadable, non-core, and likewise missing a reachable packlist.
 my (%resolved, %copying);
+# Normalize a module name or module-path (e.g. `File::HomeDir`, `File/HomeDir.pm`)
+# to the filename form used in @INC lookups and as a fatlib-relative target path.
+sub _mod_to_path {
+    my ($mod) = @_;
+    $mod =~ s{::}{/}g;
+    $mod =~ s{\.pm$}{};
+    return "$mod.pm";
+}
+
 sub _bundle_unpacklisted {
     my ($fp, $fatlib, $mod) = @_;
 
-    return if $copying{$mod}++;          # break cycles
+    my $path = _mod_to_path($mod);
+    return if $copying{$path}++;         # break cycles
     my $file;
-    if (exists $resolved{$mod}) {
-        $file = $resolved{$mod};
+    if (exists $resolved{$path}) {
+        $file = $resolved{$path};
     } else {
         local @INC = ('lib', @INC);
-        my $ok = eval { require $mod; 1 };
-        $file = $ok ? $INC{$mod} : undef;
-        $resolved{$mod} = $file || '';
+        my $ok = eval { require $path; 1 };
+        $file = $ok ? $INC{$path} : undef;
+        $resolved{$path} = $file || '';
     }
-    my $target = "$fatlib/$mod";
+    my $target = "$fatlib/$path";
     if ($file && -f $file && !-f $target) {
         require File::Basename; require File::Path; require File::Copy;
         File::Path::mkpath(File::Basename::dirname($target));
@@ -101,14 +111,14 @@ sub _bundle_unpacklisted {
             or warn "slimpack: cannot copy $file: $!\n";
         my $src = do { local $/; open my $fh, '<', $file or die "Cannot read $file: $!"; <$fh> };
         for my $dep (module_deps($src)) {
-            (my $name = $dep) =~ s{/}{::}g; $name =~ s{\.pm$}{};
-            next if Module::CoreList::is_core($name);
+            require Module::CoreList;
+            next if Module::CoreList::is_core($dep);
             local $SIG{__WARN__} = sub {};
             my ($dpath) = $fp->packlists_containing([$dep]);
             _bundle_unpacklisted($fp, $fatlib, $dep) unless $dpath;
         }
     }
-    delete $copying{$mod};
+    delete $copying{$path};
 }
 
 # --------------------------------------------------------------- trace ----
@@ -143,7 +153,11 @@ sub cmd_trace {
 sub cmd_packlists_for {
     my (@args) = @_;
     my $fp = _load_fatpacker;
-    my @packlists = $fp->packlists_containing(\@args);
+    # Normalise module names (Carp, File::HomeDir) to the path form
+    # (Carp.pm, File/HomeDir.pm) that FatPacker's require expects; bare
+    # `require "Carp"` would otherwise fail to locate the module.
+    my @paths = map { _mod_to_path($_) } @args;
+    my @packlists = $fp->packlists_containing(\@paths);
     print "$_\n" for @packlists;
 }
 
@@ -210,13 +224,43 @@ sub cmd_bundle {
         }
         my %seen;
         my @unresolved;
+        # When inline_plugins is on, the plugin-finder module (e.g.
+        # Module::Pluggable) is replaced in the boot text by static `require`s of
+        # the actual plugin classes, so we must NOT bundle the finder (nor chase
+        # it through the $INC fallback) — that would bloat the bundle and defeat
+        # the inlining.
+        my %inlined_finder;
+        if ($O{inline_plugins}) {
+            my $searched = plugin_search_paths($boot_text);
+            if (%$searched) {
+                %inlined_finder = map { $_ => 1 } qw(Module::Pluggable);
+            }
+        }
         my $enqueue;
         $enqueue = sub {
             my ($mod) = @_;
             return if $seen{$mod}++;
+            return if $inlined_finder{$mod};
+            require Module::CoreList;
+            return if Module::CoreList::is_core($mod);
             my $path = $lib_path{$mod};
             if (!defined $path) {
-                push @unresolved, $mod unless $fatlib_mod{$mod};
+                if ($fatlib_mod{$mod}) {
+                    return;
+                }
+                # Module has no .packlist (Debian/hand-installed): copy it from
+                # @INC into the fatlib so it still gets bundled.
+                my $fp = _load_fatpacker;
+                _bundle_unpacklisted($fp, $fatlib, $mod);
+                my $copied = "$fatlib/" . _mod_to_path($mod);
+                if (-f $copied) {
+                    $fatlib_mod{$mod} = 1;
+                    $to_bundle{$copied} = 1;
+                    my $src = do { local $/; open my $fh, '<', $copied or die "Cannot read $copied: $!"; <$fh> };
+                    $enqueue->($_) for module_deps($src);
+                } else {
+                    push @unresolved, $mod;
+                }
                 return;
             }
             return if $to_bundle{$path};

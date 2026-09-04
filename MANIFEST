@@ -3,7 +3,9 @@ Changes
 lib/App/SlimPacker.pm
 LICENSE
 Makefile.PL
-MANIFEST			This list of files
+MANIFEST
 README.md
+t/bundle.t
 t/cli.t
-t/slimpack.t
+t/deps.t
+t/minify.t

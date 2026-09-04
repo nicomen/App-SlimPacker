@@ -23,8 +23,10 @@ project-agnostic: no search paths or class layouts are baked in.
 | --- | --- |
 | `lib/App/SlimPacker.pm` | The minifier (`process`, `name_gen`, `needs_space`) and bundling helpers |
 | `bin/slimpack` | CLI bundler that assembles the final script |
-| `t/slimpack.t` | Tests for the minifier |
-| `t/cli.t` | End-to-end tests for the `slimpack` CLI |
+| `t/minify.t` | Tests for the minifier (whitespace rules, variable renaming) |
+| `t/deps.t` | Tests for dependency finding (`module_deps`, plugin inlining, `perl_switches`) |
+| `t/bundle.t` | End-to-end tests for the `bundle` subcommand |
+| `t/cli.t` | Tests for subcommand dispatch (`pack`, `trace`, `packlists-for`, `tree`, `bundle`) |
 
 ## Installation
 
@@ -106,10 +108,12 @@ This is on by default; disable with `--no-inline-plugins`. Boot scripts without
 
 * strips comments and POD,
 * collapses blank lines and intra-line whitespace,
-* renames `my`/`local` variables to short names (`a`, `b`, ... `aa`, ...) to
+* renames `my` variables to short names (`a`, `b`, ... `aa`, ...) to
   shrink the source — skipping names used inside strings, regexes, heredocs,
   `<...>` readlines and backticks, plus `%KEEP` names, ALL_CAPS names and
-  single-character names. Pass `rename => 0` to disable renaming.
+  single-character names. `local`/`our` declarations are left untouched
+  (they may be package globals read via `$PKG::name`). Pass `rename => 0`
+  to disable renaming.
 
 Because variable renaming can silently break code, the test suite pinpoints
 every edge case. Bundlers typically run `slimpack` with `rename` disabled for

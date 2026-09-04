@@ -3,7 +3,6 @@ use strict;
 use warnings;
 use Test::More;
 use FindBin;
-use Cwd ();
 use File::Temp qw(tempdir);
 use File::Path qw(mkpath);
 
@@ -12,24 +11,12 @@ use lib "$FindBin::Bin/../lib";
 my $LIB = "$FindBin::Bin/../lib";
 my $CLI = "$FindBin::Bin/../bin/slimpack";
 
-sub file_content {
-    my ($path) = @_;
-    open my $fh, '<', $path or die "Cannot read $path: $!";
-    local $/;
-    my $c = <$fh>;
-    close $fh;
-    return $c;
-}
-
-my ($td, $td2);
-sub run_cli {
+# Run the CLI exactly as invoked — no subcommand is forced here, so these
+# tests exercise dispatch (default 'pack', explicit subcommands, --help).
+my $TD;
+sub run {
     my @args = @_;
-    # cli.t exercises the bundler directly; use the explicit 'bundle' step
-    # (the default 'pack' subcommand runs the full fatpack pipeline instead).
-    my $sub = (@args && $args[0] eq 'bundle') ? shift @args : 'bundle';
-    unshift @args, ('--lib', "$td/lib")    unless grep { $_ eq '--lib' } @args;
-    unshift @args, ('--fatlib', "$td/fatlib") unless grep { $_ eq '--fatlib' } @args;
-    unshift @args, $sub;
+    our $TD_HOLDER;
     my $cover = '';
     if ($ENV{COVER_DB}) {
         my $sel = join ',', '-silent,+select,App/SlimPacker', '+select,bin/slimpack';
@@ -49,250 +36,66 @@ sub write_fixture {
     close $fh;
 }
 
+my ($td, $out, $rc);
 {
-    $td  = tempdir(CLEANUP => 1);
-    $td2 = tempdir(CLEANUP => 1);
-    mkpath("$td/lib/App/Lab/Adapter/Sub");
+    $td = tempdir(CLEANUP => 1);
+    mkpath("$td/lib/App");
     mkpath("$td/bin");
     mkpath("$td/fatlib");
-
-    write_fixture("$td/lib/App/MyMod.pm", <<'MOD');
-package App::MyMod;
-use strict; use warnings;
-# keep me
-sub greet {
-    my $who = shift;
-    return "hi " . $who;
-}
-1;
-MOD
-    write_fixture("$td/bin/myapp", <<'BOOT');
-#!/usr/bin/perl
-use lib 'lib';
-use App::MyMod;
-# boot comment
-print App::MyMod::greet('cli'), "\n";
-BOOT
-
-    mkpath("$td/lib/App/Lab/Adapter");
-    write_fixture("$td/lib/App/Lab/Adapter/A.pm", "package App::Lab::Adapter::A;\n1;\n");
-    write_fixture("$td/lib/App/Lab/Adapter/B.pm", "package App::Lab::Adapter::B;\n1;\n");
-    write_fixture("$td/lib/App/Lab/Adapter/Sub/C.pm", "package App::Lab::Adapter::Sub::C;\n1;\n");
-    write_fixture("$td/bin/lab", <<'LAB');
-use Module::Pluggable (
-    search_path => 'App::Lab::Adapter',
-);
-use strict; use warnings;
-print join(',', sort plugins()), "\n";
-LAB
-
-write_fixture("$td/fatlib/Std.pm", <<'FAT');
-package Std;
-# fatlib comment kept by convention
-use strict;
-my $fat_long_name = 1;
-sub fat { return $fat_long_name + 1 }
-1;
-FAT
-    my ($out, $rc, $c);
-
-    # -- plain bundle
-    ($out, $rc) = run_cli('-o', "$td/myapp_bundled", '--lib', "$td/lib", "$td/bin/myapp");
-    is $rc, 0, 'build script exits 0';
-    ok -f "$td/myapp_bundled", 'output file created';
-    ok -x "$td/myapp_bundled", 'output file is executable';
-    $c = file_content("$td/myapp_bundled");
-    like $c, qr/^#!\/usr\/bin\/perl\n/, 'shebang first line';
-    like $c, qr/SlimPacked::/, 'lazy @INC hook emitted';
-    like $c, qr/"App\/MyMod\.pm" =>/, 'bundled module source held in hook map';
-    unlike $c, qr/\$INC\{'App\/MyMod\.pm'\}=1;/, 'no eager %INC prefill';
-    unlike $c, qr/# keep me/, 'module comments minified (default)';
-    unlike $c, qr/# boot comment/, 'program comments minified (default)';
-    unlike $c, qr/\$who/, 'short variable renamed (strings with it would block, fixture avoids that)';
-    unlike $c, qr/use lib/, 'use lib stripped from program';
-    is `"$td/myapp_bundled"`, "hi cli\n", 'bundled script runs standalone';
-
-    # -- output to stdout
-    ($out, $rc) = run_cli('-o', '-', '--lib', "$td/lib", "$td/bin/myapp");
-    is $rc, 0, 'stdout build exits 0';
-    like $out, qr/^#!\/usr\/bin\/perl\n/, 'stdout build has shebang';
-
-    # -- default output a.out in cwd
-    my $prev = Cwd::getcwd;
-    chdir $td or die "chdir $td: $!";
-    ($out, $rc) = run_cli('--lib', "$td/lib", "$td/bin/myapp");
-    chdir $prev or die "chdir $prev: $!";
-    is $rc, 0, 'default-output build exits 0';
-    ok -f "$td/a.out", 'defaults to ./a.out';
-    unlink "$td/a.out";
-
-    # -- no-minify
-    ($out, $rc) = run_cli('-o', "$td/nm", '--no-minify', '--lib', "$td/lib", "$td/bin/myapp");
-    is $rc, 0, '--no-minify build exits 0';
-    $c = file_content("$td/nm");
-    like $c, qr/# keep me/, '--no-minify keeps module comments';
-    like $c, qr/# boot comment/, '--no-minify keeps program comments';
-    like $c, qr/\$who/, '--no-minify keeps variable names';
-
-    # -- plugin inlining (default on)
-    ($out, $rc) = run_cli('-o', "$td/lab_bundled", '--lib', "$td/lib", "$td/bin/lab");
-    is $rc, 0, 'inline-plugins build exits 0';
-$c = file_content("$td/lab_bundled");
-like $c, qr/"App::Lab::Adapter::A","App::Lab::Adapter::B"/, 'plugin classes inlined, sorted, one level';
-my ($pluglist) = $c =~ /\bsort\s*\(\s*((?:"[^"]+")(?:\s*,\s*"[^"]+")*)\)/;
-is $pluglist, '"App::Lab::Adapter::A","App::Lab::Adapter::B"', 'exactly the one-level plugins inlined';
-unlike $c, qr/\Quse Module::Pluggable\E/, 'Module::Pluggable removed from bundle';
-is `"$td/lab_bundled"`, "App::Lab::Adapter::A,App::Lab::Adapter::B\n", 'inlined script runs without Module::Pluggable';
-
-    # -- no-inline-plugins
-    ($out, $rc) = run_cli('-o', "$td/nip", '--no-inline-plugins', '--lib', "$td/lib", "$td/bin/lab");
-    is $rc, 0, '--no-inline-plugins build exits 0';
-    $c = file_content("$td/nip");
-    like $c, qr/Module::Pluggable/, '--no-inline-plugins keeps Module::Pluggable';
-    like $c, qr/plugins\(\)/, '--no-inline-plugins keeps plugins() call';
-
-    # -- fatlib bundled verbatim; lib minified
-    ($out, $rc) = run_cli('-o', "$td/mix", '--lib', "$td/lib", "$td/bin/myapp");
-    is $rc, 0, 'build with fatlib exits 0';
-    $c = file_content("$td/mix");
-    like $c, qr/package Std;/, 'fatlib module bundled';
-    unlike $c, qr/# fatlib comment/, 'fatlib comment stripped (still minified)';
-    like $c, qr/\$fat_long_name/, 'fatlib variables NOT renamed';
-    unlike $c, qr/package App::MyMod;.*?\$who/s, 'lib module minified (var renamed)';
-
-    # -- -e overrides positional script
-    ($out, $rc) = run_cli('-o', "$td/ovr", '-e', 'print qq(override )', "$td/bin/myapp");
-    is $rc, 0, '-e override build exits 0';
-    like $out, qr/ignoring script/, '-e warns about ignored script';
-    is `"$td/ovr"`, 'override ', '-e snippet wins over script';
-
-    # -- -M module prepended to script
-    ($out, $rc) = run_cli('-o', "$td/strict", '-M', 'strict', '--lib', "$td/lib", "$td/bin/myapp");
-    is $rc, 0, '-M build exits 0';
-    is `"$td/strict"`, "hi cli\n", '-M script runs';
-    like file_content("$td/strict"), qr/use strict;\s*use App::MyMod;\s*print App::MyMod::greet\('cli'\),\s*/, '-M line prepended before boot script';
-
-    # -- -M list + -e program
-    ($out, $rc) = run_cli('-o', "$td/ul", '-M', 'List::Util=sum', '-e', 'print sum(1..100)');
-    is $rc, 0, '-M/-e program builds';
-my $ulc = file_content("$td/ul");
-like $ulc, qr/use List::Util qw\(sum\);\s*print sum\(1\.\.100\)/, '-M/-e both honored';
-is `"$td/ul"`, '5050', '-M List::Util=sum -e program runs';
-
-    # -- -E enables features
-    ($out, $rc) = run_cli('-o', "$td/sayb", '-E', 'say "bye";');
-    is $rc, 0, '-E program builds';
-    like file_content("$td/sayb"), qr/use feature qw\(:all\);\s*say "bye";/, '-E prepends feature pragma';
-    is `"$td/sayb"`, "bye\n", '-E program runs';
-
-    # -- multiple -m
-    ($out, $rc) = run_cli('-o', "$td/multi_m", '-m', 'Carp', '-m', 'strict', '-e', 'print qq(ok)');
-    is $rc, 0, 'multiple -m builds';
-    my $mc = file_content("$td/multi_m");
-    like $mc, qr/use Carp\(\);\s*use strict\(\);\s*print qq\(ok\)/, 'first -m as use X (); followed by second -m';
-    is `"$td/multi_m"`, 'ok', 'multiple -m program runs';
-
-    # -- bad option → Getopt fails, exit 2
-    ($out, $rc) = run_cli('--bogus-flag', '-o', "$td/x", '--lib', "$td/lib", "$td/bin/myapp");
-    is $rc, 2, 'unknown option exits 2';
-    like $out, qr/Unknown option/, 'unknown option reported';
-
-    # -- missing program
-    ($out, $rc) = run_cli();
-    isnt $rc, 0, 'no script exits nonzero';
-    like $out, qr/missing boot script/, 'dies with usage';
-
-    # -- nonexistent script file
-    ($out, $rc) = run_cli('-o', "$td/x", '--lib', "$td/lib", "$td/nope.pl");
-    isnt $rc, 0, 'missing script file exits nonzero';
-    like $out, qr/Cannot read boot script/, 'reports unreadable boot script';
-
-    # -- unwritable output path
-    ($out, $rc) = run_cli('-o', "$td/nodir/out", '--lib', "$td/lib", "$td/bin/myapp");
-    isnt $rc, 0, 'unwritable output exits nonzero';
-    like $out, qr/Cannot write/, 'reports unwritable output';
-
-    # -- unreadable module file under lib (reachable dependency)
-    {
-        mkpath("$td2/lib/App");
-        write_fixture("$td2/lib/App/MyMod.pm", "package App::MyMod;\nuse App::Locked;\n1;\n");
-        my $unread = "$td2/lib/App/Locked.pm";
-        write_fixture($unread, "package App::Locked;\n1;\n");
-        chmod 0000, $unread;
-        ($out, $rc) = run_cli('-o', "$td2/x", '--lib', "$td2/lib", '--fatlib', "$td/fatlib", "$td/bin/myapp");
-        chmod 0644, $unread;
-        isnt $rc, 0, 'unreadable reachable module exits nonzero';
-        like $out, qr/Cannot read/, 'reports unreadable reachable module';
-    }
-
-    # -- default: only reachable lib modules bundled, unused omitted
-    {
-        my $td3 = tempdir(CLEANUP => 1);
-        mkpath("$td3/lib/App/Reachable");
-        write_fixture("$td3/lib/App/Reachable.pm",     "package App::Reachable; sub x { 1 }\n1;\n");
-        write_fixture("$td3/lib/App/Reachable/Sub.pm", "use App::Reachable;\npackage App::Reachable::Sub;\n1;\n");
-        write_fixture("$td3/lib/App/Unused.pm",        "package App::Unused; sub y { 99 }\n1;\n");
-        mkpath("$td3/bin");
-        write_fixture("$td3/bin/prog", "use App::Reachable::Sub; print App::Reachable::x(), \"\n\";");
-        ($out, $rc) = run_cli('-o', "$td3/out", '--lib', "$td3/lib", '--fatlib', "$td/fatlib", "$td3/bin/prog");
-        is $rc, 0, 'reachable-only build exits 0';
-        $c = file_content("$td3/out");
-        like $c, qr/package App::Reachable::Sub;/, 'directly-used module bundled';
-        like $c, qr/package App::Reachable;/,      'transitive dependency bundled';
-        unlike $c, qr/package App::Unused;/,       'unused module NOT bundled';
-        is `"$td3/out"`, "1\n", 'reachable-only bundle runs';
-    }
-
-    # -- --bundle-lib-all: every lib module bundled
-    {
-        my $td4 = tempdir(CLEANUP => 1);
-        mkpath("$td4/lib/App");
-        write_fixture("$td4/lib/App/Used.pm",   "package App::Used; 1;\n");
-        write_fixture("$td4/lib/App/Unused.pm", "package App::Unused; 1;\n");
-        mkpath("$td4/bin");
-        write_fixture("$td4/bin/prog", "use App::Used;");
-        ($out, $rc) = run_cli('-o', "$td4/out", '--bundle-lib-all', '--lib', "$td4/lib", '--fatlib', "$td/fatlib", "$td4/bin/prog");
-        is $rc, 0, '--bundle-lib-all build exits 0';
-        $c = file_content("$td4/out");
-        like $c, qr/package App::Used;/,   'used module bundled';
-        like $c, qr/package App::Unused;/, 'unused module bundled with --bundle-lib-all';
-    }
-
-    # -- plugin search_path force-includes classes even if not use'd
-    {
-        my $td5 = tempdir(CLEANUP => 1);
-        mkpath("$td5/lib/App/Plug");
-        write_fixture("$td5/lib/App/Plug/Alpha.pm", "package App::Plug::Alpha; 1;\n");
-        write_fixture("$td5/lib/App/Plug/Beta.pm",  "package App::Plug::Beta; 1;\n");
-        mkpath("$td5/lib/App/Plug/Deep");
-        write_fixture("$td5/lib/App/Plug/Deep/Gamma.pm", "package App::Plug::Deep::Gamma; 1;\n");
-        mkpath("$td5/bin");
-        write_fixture("$td5/bin/prog", 'use Module::Pluggable (search_path => "App::Plug"); my @p = plugins();');
-        ($out, $rc) = run_cli('-o', "$td5/out", '--lib', "$td5/lib", '--fatlib', "$td/fatlib", "$td5/bin/prog");
-        is $rc, 0, 'plugin search_path build exits 0';
-        $c = file_content("$td5/out");
-        like $c, qr/package App::Plug::Alpha;/,  'plugin Alpha force-included';
-        like $c, qr/package App::Plug::Beta;/,   'plugin Beta force-included';
-        unlike $c, qr/package App::Plug::Deep/,  'nested Gamma NOT force-included (one-level only)';
-    }
-
-    # -- unresolved dependency warning
-    {
-        my $td6 = tempdir(CLEANUP => 1);
-        mkpath("$td6/lib");
-        mkpath("$td6/bin");
-        write_fixture("$td6/bin/prog", 'use NonExistent::Module; print "hi\n"');
-        ($out, $rc) = run_cli('-o', "$td6/out", '--lib', "$td6/lib", '--fatlib', "$td6/fatlib", "$td6/bin/prog");
-        like $out, qr/unresolved dependencies/, 'warns about unresolved deps';
-        like $out, qr/NonExistent::Module/,      'names the unresolved module';
-    }
+    write_fixture("$td/lib/App/MyMod.pm", "package App::MyMod;\nsub greet { 'hi' }\n1;\n");
+    write_fixture("$td/bin/myapp", "use lib 'lib';\nuse App::MyMod;\nprint App::MyMod::greet(), \"\\n\";\n");
 
     # -- help
-    ($out, $rc) = run_cli('--help');
+    ($out, $rc) = run('--help');
     is $rc, 0, '--help exits 0';
     like $out, qr/Usage: slimpack/, '--help shows usage';
-}
+    like $out, qr/Commands:/,       '--help lists the subcommands';
 
-# second tempdir for error-path tests that mess with permissions
+    # -- default command is pack (full fatpack pipeline)
+    ($out, $rc) = run('-o', "$td/packed", '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, 'default (pack) build exits 0';
+    ok -f "$td/packed", 'pack output file created';
+    is `"$td/packed"`, "hi\n", 'packed script runs standalone';
+
+    # -- explicit pack
+    ($out, $rc) = run('pack', '-o', "$td/packed2", '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, 'explicit pack subcommand exits 0';
+    is `"$td/packed2"`, "hi\n", 'explicit pack script runs standalone';
+
+    # -- bundle subcommand
+    ($out, $rc) = run('bundle', '-o', "$td/bundled", '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, 'bundle subcommand exits 0';
+    is `"$td/bundled"`, "hi\n", 'bundle script runs standalone';
+
+    # -- trace subcommand (module list to stderr)
+    ($out, $rc) = run('trace', '--to-stderr', "$td/bin/myapp");
+    is $rc, 0, 'trace subcommand exits 0';
+    like $out, qr/App\/MyMod\.pm/, 'trace lists the bundled module';
+
+    # -- packlists-for subcommand (core module: loadable, no packlist
+    #    → empty output, still exit 0; both bare and path-form args work)
+    ($out, $rc) = run('packlists-for', 'Carp');
+    is $rc, 0, 'packlists-for exits 0 (bare module name)';
+    unlike $out, qr/Failed to load/, 'bare module name normalised, no load failure';
+    is $out, '', 'packlists-for prints nothing when no packlist exists';
+    ($out, $rc) = run('packlists-for', 'Carp.pm');
+    is $rc, 0, 'packlists-for exits 0 (path form)';
+    is $out, '', 'packlists-for path form prints nothing too';
+
+    # -- tree subcommand (no packlists → empty fatlib, still 0)
+    ($out, $rc) = run('tree');
+    is $rc, 0, 'tree exits 0';
+
+    # -- unknown word is not a subcommand → treated as the boot script, pack fails
+    ($out, $rc) = run('frobnicate');
+    isnt $rc, 0, 'unknown word treated as script → exits nonzero';
+    like $out, qr/Cannot read/, 'pack reports unreadable script';
+
+    # -- no args: default pack with no script fails
+    #    (error text comes from App::FatPacker internals, so match loosely)
+    ($out, $rc) = run();
+    isnt $rc, 0, 'no args exits nonzero';
+    like $out, qr/uninitialized|missing|script/i, 'no args reports a missing script';
+}
 
 done_testing;

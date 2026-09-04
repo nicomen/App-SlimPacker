@@ -3,7 +3,7 @@ use strict;
 use warnings;
 use PPI;
 use Exporter 'import';
-our $VERSION = '0.01';
+our $VERSION = '0.02';
 our @EXPORT_OK = qw(process name_gen needs_space perl_switches plugin_search_paths inline_plugins module_deps);
 
 sub needs_space {
@@ -15,6 +15,10 @@ sub needs_space {
     return 1 if $lc =~ /\w$/ && $rr =~ /Quote/;
     return 1 if $lr =~ /Quote/ && $rc =~ /^\w/;
     return 1 if $lr =~ /Symbol/ && $rr =~ /Symbol/;
+    # A bare Cast sigil (`$`, `@`, `%`) must not be glued to the token before
+    # it: `print $fh $$source` -> `print$fh$$source` (or `$fh@$source`)
+    # silently changes meaning / breaks parsing.
+    return 1 if $rr =~ /Cast/;
     return 1 if $lc =~ /\w$/ && $rc =~ /^['"\/]/;
     return 1 if $lr =~ /Regexp/ && $rc =~ /^\w/;
     # `use Foo VERSION (LIST)` needs the space before the paren; dropping it
@@ -71,11 +75,16 @@ sub process {
             $tok = $tok->next_token;
         }
 
-        # Pass 1b: collect rename candidates from my/local declarations
+        # Pass 1b: collect rename candidates from my declarations only.
+        # `local $x` declares a package global (even bare: it localises
+        # $PKG::x), and `our $x` is likewise a package global; renaming a
+        # global while any surviving $PKG::x reference reads it would break
+        # cross-package semantics. `my $x` is a true file lexical, never
+        # reachable as a package global, so it is always safe to rename.
         my @decl_names;
         $tok = $doc->first_token;
         while ($tok) {
-            if (ref($tok) eq 'PPI::Token::Word' && ($tok->content eq 'my' || $tok->content eq 'local')) {
+            if (ref($tok) eq 'PPI::Token::Word' && $tok->content eq 'my') {
                 my $next = $tok->snext_sibling or do { $tok = $tok->next_token; next };
                 my @syms;
                 if ($next->isa('PPI::Token::Symbol')) {
@@ -85,6 +94,11 @@ sub process {
                 }
                 for my $sym (@syms) {
                     my (undef, $name) = $sym->content =~ /^([\$\@\%])(.+)$/ or next;
+                    # Never rename package globals ($Foo::Bar) or pseudo-vars;
+                    # renaming them breaks cross-package semantics. (Bare
+                    # `local`/`our` globals are now excluded at the `my`-only
+                    # gate above; this guard defends the qualified form.)
+                    next if $name =~ /::/;
                     next if length($name) <= 1 || $KEEP{$name}
                          || $name =~ /^[A-Z_]+$/ || $in_string{$name};
                     push @decl_names, $name unless $rename{$name};
@@ -282,7 +296,7 @@ App::SlimPacker - PPI-based minifier and fatpack-style bundler for standalone Pe
 
 =head1 VERSION
 
-Version 0.01
+Version 0.02
 
 =head1 SYNOPSIS
 
@@ -304,8 +318,10 @@ standalone Perl scripts.  It is used by the C<slimpack> CLI to assemble
 fatpacked, minified executables.
 
 The minifier (C<process>) strips comments and POD, collapses whitespace, and
-optionally renames C<my>/C<local> variables to short names while respecting
-string interpolation, regexes, heredocs, and readlines.
+optionally renames C<my> variables to short names while respecting
+string interpolation, regexes, heredocs, and readlines. C<local>/C<our>
+declarations are left untouched because they may be package globals reachable
+by a fully-qualified C<$PKG::name> reference elsewhere.
 
 The bundling helpers resolve static dependencies, inline Module::Pluggable
 plugin lists, and build perl-style switch programs from C<-m>/C<-M>/C<-e>/C<-E>
@@ -329,7 +345,7 @@ Options:
 
 =item rename => 0|1
 
-Rename C<my>/C<local> variables to short names (C<a>, C<b>, ... C<aa>, ...).
+Rename C<my> variables to short names (C<a>, C<b>, ... C<aa>, ...).
 Enabled by default.  Set to C<0> to keep variable names intact (useful for
 C<fatlib> core modules).
 
