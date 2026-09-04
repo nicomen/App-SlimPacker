@@ -4,7 +4,7 @@ use warnings;
 use PPI;
 use Exporter 'import';
 our $VERSION = '0.01';
-our @EXPORT_OK = qw(process name_gen needs_space perl_switches plugin_search_paths inline_plugins);
+our @EXPORT_OK = qw(process name_gen needs_space perl_switches plugin_search_paths inline_plugins module_deps);
 
 sub needs_space {
     my ($l, $r) = @_;
@@ -204,6 +204,47 @@ sub _quoted_values {
     return @v;
 }
 
+# Extract the statically-declared module dependencies from Perl source.
+# Returns a list of module names found via `use`, `require`, `use base`,
+# `use parent`, and string-form `require "Foo/Bar.pm"`.  Pragmas (strict,
+# warnings, lib, etc.) are skipped.
+sub module_deps {
+    my ($src) = @_;
+    my $doc = PPI::Document->new(\$src) // die "PPI parse failed";
+    my @deps;
+    my $incs = $doc->find('PPI::Statement::Include') || [];
+    for my $i (@$incs) {
+        my $type = $i->type;
+        next unless defined $type && ($type eq 'use' || $type eq 'require');
+        my $mod = $i->module;
+        if (defined $mod && length $mod) {
+            if ($mod eq 'parent' || $mod eq 'base') {
+                for my $tok ($i->arguments) {
+                    if ($tok->isa('PPI::Token::QuoteLike::Words')) {
+                        push @deps, $tok->literal;
+                    } elsif ($tok->isa('PPI::Token::Quote')) {
+                        my $str = $tok->string;
+                        push @deps, $str if defined $str && length $str;
+                    }
+                }
+                next;
+            }
+            next if $i->pragma;
+            push @deps, $mod;
+        } elsif ($type eq 'require') {
+            for my $tok ($i->schildren) {
+                next unless $tok->isa('PPI::Token::Quote')
+                         || $tok->isa('PPI::Token::HereDoc');
+                my $str = $tok->string // next;
+                next unless $str =~ s{\.pm$}{};
+                $str =~ s{/}{::}g;
+                push @deps, $str if length $str && $str !~ /[\$\@\%\$\{]/;
+            }
+        }
+    }
+    return @deps;
+}
+
 # Inline a plugin class list into plugins() based on the Module::Pluggable
 # search_path(s) in $program and the available $classes (Class::Name => 1).
 # Classes are matched one level deep (Module::Pluggable's default), sorted.
@@ -227,4 +268,122 @@ sub inline_plugins {
     $program =~ s{plugins\(\)}{($list)}g;
     return $program;
 }
+
 1;
+
+=head1 NAME
+
+App::SlimPacker - PPI-based minifier and fatpack-style bundler for standalone Perl scripts
+
+=head1 VERSION
+
+Version 0.01
+
+=head1 SYNOPSIS
+
+    use App::SlimPacker qw(process module_deps inline_plugins);
+
+    # Minify Perl source (strip comments/POD, collapse whitespace, rename vars)
+    my $minified = process($source, rename => 1);
+
+    # Extract static dependencies from source
+    my @deps = module_deps('use App::Foo; require App::Bar;');
+
+    # Inline Module::Pluggable plugin list
+    my $boot = inline_plugins($program, \%classes);
+
+=head1 DESCRIPTION
+
+App::SlimPacker provides a PPI-based minifier and bundling helpers for building
+standalone Perl scripts.  It is used by the C<slimpack> CLI to assemble
+fatpacked, minified executables.
+
+The minifier (C<process>) strips comments and POD, collapses whitespace, and
+optionally renames C<my>/C<local> variables to short names while respecting
+string interpolation, regexes, heredocs, and readlines.
+
+The bundling helpers resolve static dependencies, inline Module::Pluggable
+plugin lists, and build perl-style switch programs from C<-m>/C<-M>/C<-e>/C<-E>
+arguments.
+
+=head1 EXPORTS
+
+Nothing is exported by default.  All functions are available for import:
+
+    use App::SlimPacker qw(process module_deps);
+
+=head1 FUNCTIONS
+
+=head2 process($source, %options)
+
+Minifies Perl source code using PPI.  Returns the minified string.
+
+Options:
+
+=over 4
+
+=item rename => 0|1
+
+Rename C<my>/C<local> variables to short names (C<a>, C<b>, ... C<aa>, ...).
+Enabled by default.  Set to C<0> to keep variable names intact (useful for
+C<fatlib> core modules).
+
+=back
+
+Variable renaming skips names used inside strings, regexes, heredocs, readlines,
+backticks, C<%KEEP> names, ALL_CAPS names, and single-character names.
+
+=head2 module_deps($source)
+
+Returns a list of module names statically declared as dependencies in the given
+Perl source.  Extracts modules from C<use>, C<require>, C<use base>,
+C<use parent>, and string-form C<require "Foo/Bar.pm">.  Pragmas (C<strict>,
+C<warnings>, C<lib>, etc.) are skipped.
+
+=head2 plugin_search_paths($program)
+
+Extracts C<Module::Pluggable> search paths from a program's
+C<use Module::Pluggable (...)> statement.  Returns a hashref of
+C<< namespace => 1 >>.
+
+=head2 inline_plugins($program, \%classes)
+
+Inlines a plugin class list into C<plugins()> calls based on the
+C<Module::Pluggable> search paths in C<$program> and the available classes
+(hashref of C<< Class::Name => 1 >>).  Classes are matched one level deep
+(Module::Pluggable's default), sorted.  The C<use Module::Pluggable> statement
+is removed so it never loads at runtime.
+
+Returns the modified program text.  Programs without C<Module::Pluggable> or
+without a C<search_path> are returned unchanged.
+
+=head2 perl_switches(\@m, \@M, \@e, \@E)
+
+Builds a Perl program string from C<-m>/C<-M>/C<-e>/C<-E> switch arguments
+(perl-binary style).  Returns the program text with appropriate C<use>
+statements prepended.
+
+=head2 name_gen($n)
+
+Returns a short variable name for the index C<$n>: C<0> -> C<a>, C<1> -> C<b>,
+C<25> -> C<z>, C<26> -> C<aa>, etc.
+
+=head2 needs_space($left_token, $right_token)
+
+Returns 1 if a space is needed between two PPI tokens to prevent them from
+merging into a single token, 0 otherwise.
+
+=head1 AUTHOR
+
+Nicolas Mendoza, C<< <mendoza at pvv.ntnu.no> >>
+
+=head1 LICENSE AND COPYRIGHT
+
+This software is licensed under the Artistic License 2.0.  See the F<LICENSE>
+file in this distribution for the full text.
+
+=head1 SEE ALSO
+
+L<slimpack>, L<PPI>, L<App::FatPacker>
+
+=cut

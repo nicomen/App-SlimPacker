@@ -5,3 +5,4 @@ MYMETA.*
 *.tar.gz
 *.old
 nytprof.out
+App-SlimPacker-*/

@@ -5,7 +5,7 @@ use Test::More;
 use FindBin;
 
 use lib "$FindBin::Bin/../lib";
-use App::SlimPacker qw(process name_gen needs_space perl_switches plugin_search_paths inline_plugins);
+use App::SlimPacker qw(process name_gen needs_space perl_switches plugin_search_paths inline_plugins module_deps);
 
 # ── perl_switches: -m / -M / -e / -E → program text ───────────────────────
 {
@@ -299,6 +299,46 @@ sub nt { my ($c, $s) = @_; my $cl = "PPI::Token::$c"; no strict 'refs'; return $
     my ($a1) = $out =~ /(\$[a-z]+)/;
     my @all = $out =~ /(\$[a-z]+)/g;
     ok scalar(@all) >= 2, 'multiple variables renamed';
+}
+
+# ── module_deps: use / require ─────────────────────────────────────────────
+{
+    my @d = module_deps('use App::Foo;');
+    is_deeply \@d, ['App::Foo'], 'use App::Foo → (App::Foo)';
+    @d = module_deps('use App::Foo 1.2; require Baz::Qux;');
+    is_deeply \@d, ['App::Foo', 'Baz::Qux'], 'use + require → (Foo, Qux)';
+}
+
+# ── module_deps: use parent / use base ─────────────────────────────────────
+{
+    my @d = module_deps('use parent qw(A::B C::D);');
+    is_deeply \@d, ['A::B', 'C::D'], 'use parent qw(A::B C::D)';
+    @d = module_deps('use base q{Z::Y};');
+    is_deeply \@d, ['Z::Y'], 'use base q{Z::Y}';
+}
+
+# ── module_deps: require "Foo/Bar.pm" string form ──────────────────────────
+{
+    my @d = module_deps('require "App/Saisons.pm";');
+    is_deeply \@d, ['App::Saisons'], 'require "App/Saisons.pm" → App::Saisons';
+}
+
+# ── module_deps: pragmas skipped ───────────────────────────────────────────
+{
+    my @d = module_deps('use strict; use warnings; use 5.010; use lib "lib";');
+    is_deeply \@d, [], 'pragmas and version deps → empty';
+}
+
+# ── module_deps: require 5.010 skipped ─────────────────────────────────────
+{
+    my @d = module_deps('require 5.010;');
+    is_deeply \@d, [], 'require 5.010 → empty';
+}
+
+# ── module_deps: empty source ──────────────────────────────────────────────
+{
+    my @d = module_deps('');
+    is_deeply \@d, [], 'empty source → empty deps';
 }
 
 done_testing;

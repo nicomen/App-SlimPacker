@@ -24,8 +24,12 @@ sub file_content {
 my ($td, $td2);
 sub run_cli {
     my @args = @_;
+    # cli.t exercises the bundler directly; use the explicit 'bundle' step
+    # (the default 'pack' subcommand runs the full fatpack pipeline instead).
+    my $sub = (@args && $args[0] eq 'bundle') ? shift @args : 'bundle';
     unshift @args, ('--lib', "$td/lib")    unless grep { $_ eq '--lib' } @args;
     unshift @args, ('--fatlib', "$td/fatlib") unless grep { $_ eq '--fatlib' } @args;
+    unshift @args, $sub;
     my $cover = '';
     if ($ENV{COVER_DB}) {
         my $sel = join ',', '-silent,+select,App/SlimPacker', '+select,bin/slimpack';
@@ -206,17 +210,79 @@ is `"$td/ul"`, '5050', '-M List::Util=sum -e program runs';
     isnt $rc, 0, 'unwritable output exits nonzero';
     like $out, qr/Cannot write/, 'reports unwritable output';
 
-    # -- unreadable module file under lib
+    # -- unreadable module file under lib (reachable dependency)
     {
         mkpath("$td2/lib/App");
-        write_fixture("$td2/lib/App/MyMod.pm", "package App::MyMod;\n1;\n");
+        write_fixture("$td2/lib/App/MyMod.pm", "package App::MyMod;\nuse App::Locked;\n1;\n");
         my $unread = "$td2/lib/App/Locked.pm";
         write_fixture($unread, "package App::Locked;\n1;\n");
         chmod 0000, $unread;
         ($out, $rc) = run_cli('-o', "$td2/x", '--lib', "$td2/lib", '--fatlib', "$td/fatlib", "$td/bin/myapp");
         chmod 0644, $unread;
-        isnt $rc, 0, 'unreadable module exits nonzero';
-        like $out, qr/Cannot read/, 'reports unreadable module';
+        isnt $rc, 0, 'unreadable reachable module exits nonzero';
+        like $out, qr/Cannot read/, 'reports unreadable reachable module';
+    }
+
+    # -- default: only reachable lib modules bundled, unused omitted
+    {
+        my $td3 = tempdir(CLEANUP => 1);
+        mkpath("$td3/lib/App/Reachable");
+        write_fixture("$td3/lib/App/Reachable.pm",     "package App::Reachable; sub x { 1 }\n1;\n");
+        write_fixture("$td3/lib/App/Reachable/Sub.pm", "use App::Reachable;\npackage App::Reachable::Sub;\n1;\n");
+        write_fixture("$td3/lib/App/Unused.pm",        "package App::Unused; sub y { 99 }\n1;\n");
+        mkpath("$td3/bin");
+        write_fixture("$td3/bin/prog", "use App::Reachable::Sub; print App::Reachable::x(), \"\n\";");
+        ($out, $rc) = run_cli('-o', "$td3/out", '--lib', "$td3/lib", '--fatlib', "$td/fatlib", "$td3/bin/prog");
+        is $rc, 0, 'reachable-only build exits 0';
+        $c = file_content("$td3/out");
+        like $c, qr/package App::Reachable::Sub;/, 'directly-used module bundled';
+        like $c, qr/package App::Reachable;/,      'transitive dependency bundled';
+        unlike $c, qr/package App::Unused;/,       'unused module NOT bundled';
+        is `"$td3/out"`, "1\n", 'reachable-only bundle runs';
+    }
+
+    # -- --bundle-lib-all: every lib module bundled
+    {
+        my $td4 = tempdir(CLEANUP => 1);
+        mkpath("$td4/lib/App");
+        write_fixture("$td4/lib/App/Used.pm",   "package App::Used; 1;\n");
+        write_fixture("$td4/lib/App/Unused.pm", "package App::Unused; 1;\n");
+        mkpath("$td4/bin");
+        write_fixture("$td4/bin/prog", "use App::Used;");
+        ($out, $rc) = run_cli('-o', "$td4/out", '--bundle-lib-all', '--lib', "$td4/lib", '--fatlib', "$td/fatlib", "$td4/bin/prog");
+        is $rc, 0, '--bundle-lib-all build exits 0';
+        $c = file_content("$td4/out");
+        like $c, qr/package App::Used;/,   'used module bundled';
+        like $c, qr/package App::Unused;/, 'unused module bundled with --bundle-lib-all';
+    }
+
+    # -- plugin search_path force-includes classes even if not use'd
+    {
+        my $td5 = tempdir(CLEANUP => 1);
+        mkpath("$td5/lib/App/Plug");
+        write_fixture("$td5/lib/App/Plug/Alpha.pm", "package App::Plug::Alpha; 1;\n");
+        write_fixture("$td5/lib/App/Plug/Beta.pm",  "package App::Plug::Beta; 1;\n");
+        mkpath("$td5/lib/App/Plug/Deep");
+        write_fixture("$td5/lib/App/Plug/Deep/Gamma.pm", "package App::Plug::Deep::Gamma; 1;\n");
+        mkpath("$td5/bin");
+        write_fixture("$td5/bin/prog", 'use Module::Pluggable (search_path => "App::Plug"); my @p = plugins();');
+        ($out, $rc) = run_cli('-o', "$td5/out", '--lib', "$td5/lib", '--fatlib', "$td/fatlib", "$td5/bin/prog");
+        is $rc, 0, 'plugin search_path build exits 0';
+        $c = file_content("$td5/out");
+        like $c, qr/package App::Plug::Alpha;/,  'plugin Alpha force-included';
+        like $c, qr/package App::Plug::Beta;/,   'plugin Beta force-included';
+        unlike $c, qr/package App::Plug::Deep/,  'nested Gamma NOT force-included (one-level only)';
+    }
+
+    # -- unresolved dependency warning
+    {
+        my $td6 = tempdir(CLEANUP => 1);
+        mkpath("$td6/lib");
+        mkpath("$td6/bin");
+        write_fixture("$td6/bin/prog", 'use NonExistent::Module; print "hi\n"');
+        ($out, $rc) = run_cli('-o', "$td6/out", '--lib', "$td6/lib", '--fatlib', "$td6/fatlib", "$td6/bin/prog");
+        like $out, qr/unresolved dependencies/, 'warns about unresolved deps';
+        like $out, qr/NonExistent::Module/,      'names the unresolved module';
     }
 
     # -- help

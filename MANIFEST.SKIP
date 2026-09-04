@@ -1,0 +1,11 @@
+^\.git
+^App-SlimPacker-
+^Makefile$
+^blib/
+^pm_to_blib
+^MYMETA\.
+^META\.
+^MANIFEST\.SKIP$
+^nytprof
+^\.nytprof
+\.(tar\.gz|tgz|zip)$

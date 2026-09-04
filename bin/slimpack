@@ -2,116 +2,143 @@
 use strict;
 use warnings;
 use File::Find;
+use File::Temp qw(tempdir);
 use Getopt::Long ();
 use FindBin;
 use lib "$FindBin::Bin/../lib";
-use App::SlimPacker qw(process perl_switches inline_plugins);
+# App::SlimPacker (and PPI) is loaded lazily: only pack/bundle need it. The
+# fetch-only subcommands (trace/packlists-for/tree) must run without PPI.
 
-# Assemble a fatpacked (optionally minified) standalone Perl script:
-#   1. minify every .pm in <lib> (project sources) and <fatlib> (core modules)
-#   2. rewrite the boot program, inlining the Module::Pluggable plugin list
-#   3. emit shebang + %INC preamble + modules + boot program
+# slimpack — build a fatpacked, minified standalone Perl script.
 #
-# The boot program is a script file (pp-style) or -M/-m/-e/-E switches, just
-# like the perl binary. Run from the project root.
+# By default ('pack') drives the whole fatpack pipeline internally by calling
+# App::FatPacker's methods (no shelling out to the fatpack binary):
+#
+#   1. trace       — run the boot script, record every module it loads
+#   2. core filter — drop core modules via Module::CoreList
+#   3. packlists   — map the surviving modules to their .packlist files
+#   4. tree        — copy module sources into a (temporary) fatlib/
+#   5. bundle      — minify + inline plugins + emit the standalone script
+#
+# Each step is also exposed as a subcommand with the same arguments as fatpack:
+#   slimpack [pack] [options] script
+#   slimpack trace [--to=FILE|--to-stderr] [--use=MODULE] script
+#   slimpack packlists-for MODULE...
+#   slimpack tree [PACKLIST ...]
+#   slimpack bundle [options] script       (minify+bundle only; uses --lib/--fatlib)
 
-my ($lib, $fatlib) = ('lib', 'fatlib');
-my $output = 'a.out';
-my $inline_plugins = 1;
-my $no_minify = 0;
-my (@m, @M, @e, @E);           # -m/-M/-e/-E, perl-binary style
+my %O;   # shared bundler options
 
-Getopt::Long::Configure('no_ignorecase');
-Getopt::Long::GetOptions(
-    'lib=s'             => \$lib,
-    'fatlib=s'          => \$fatlib,
-    'o|output=s'        => \$output,
-    'no-minify'         => \$no_minify,
-    'no-inline-plugins' => sub { $inline_plugins = 0 },
-    'm=s@'              => \@m,
-    'M=s@'              => \@M,
-    'e=s@'              => \@e,
-    'E=s@'              => \@E,
-    'help'              => \my $help,
-) or exit 2;
-
-my $USAGE = <<"USAGE";
-slimpack — build a fatpacked standalone Perl script (PAR::Packer pp style).
-
-Usage: slimpack [options] script
-       slimpack [options] -e/-E 'code' [-m/-M module ...]
-
-  script               boot script to bundle (ignored when -e/-E is given)
-  -m module            use module with no imports (like perl -m)
-  -M module[=list]     use module, optional import list or version (like perl -M)
-  -e CODE              code to bundle; may be repeated (like perl -e)
-  -E CODE              same, but enables all features (like perl -E)
-  -o, --output FILE    write the bundled script to FILE and chmod +x
-                       (default: a.out; use '-' for stdout)
-  --lib DIR            directory of project .pm sources   (default: lib)
-  --fatlib DIR         fatpacked core-module tree         (default: fatlib)
-  --no-minify          bundle modules and boot script verbatim, skipping the
-                       PPI comment/POD/whitespace/minification pass
-  --no-inline-plugins  keep Module::Pluggable as a runtime dependency instead
-                       of inlining the plugin class list into the boot script
-
-Reads every .pm under lib and fatlib (skipping missing dirs), minifies each
-via App::SlimPacker::process (renaming variables except in fatlib), inlines
-plugins() — see below — and writes the resulting script.
-
-By default, if the boot program contains 'use Module::Pluggable (...)', the
-search_path is read from its arguments and the matching plugin classes under
-lib are inlined into the plugins() call, so Module::Pluggable never needs to
-load. Pass --no-inline-plugins to keep it.
-USAGE
-
-if ($help) {
-    print $USAGE;
-    exit 0;
+sub _load_fatpacker {
+    eval { require App::FatPacker; 1 } or die
+        "slimpack: this needs App::FatPacker; install it from CPAN\n";
+    return App::FatPacker->new;
 }
 
-my $script = shift @ARGV;
-
-# -M/-m/-e/-E take precedence over a script file, like the perl binary
-my $boot_text;
-if (@e || @E) {
-    warn "slimpack: -e/-E given, ignoring script '$script'\n" if defined $script;
-    $boot_text = perl_switches(\@m, \@M, \@e, \@E);
-} elsif (defined $script) {
-    open my $fh, '<', $script or die "Cannot read boot script $script: $!";
-    my $content = do { local $/; <$fh> };
-    close $fh;
-    $boot_text = perl_switches(\@m, \@M, []) . $content;
-} else {
-    die "slimpack: missing boot script or -e/-E code\n\n$USAGE";
+sub _load_slimpacker {
+    require App::SlimPacker;
+    App::SlimPacker->import(qw(process perl_switches inline_plugins module_deps plugin_search_paths));
 }
 
-# Collect .pm files from fatlib/ and lib/
-my @pm_files;
-File::Find::find({ wanted => sub {
-    return unless /\.pm$/;
-    push @pm_files, $File::Find::name;
-}, no_chdir => 1 }, grep { -d } ($fatlib, $lib));
+# ---------------------------------------------------------------- pack ----
+sub cmd_pack {
+    my (@args) = @_;
+    my $script = shift @args;
 
-my $strip_re = qr{^(?:\Q$lib\E|\Q$fatlib\E)/}x;
+    my $fp = _load_fatpacker;
 
-my @modules;
-for my $path (sort @pm_files) {
-    open my $fh, '<', $path or die "Cannot read $path: $!";
-    my $src = do { local $/; <$fh> };
-    close $fh;
-    my $is_fatlib = ($path =~ m{^\Q$fatlib\E/});
-    my $out = $no_minify ? $src : process($src, rename => !$is_fatlib);
-    $out =~ s/^#!\S+//;
-    push @modules, $out;
+    # 1. trace (slurp from STDOUT)
+    my $trace = $fp->trace(args => [$script, @args]);
+    my @modules = grep { length } split /\r?\n/, $trace;
+
+    # 2. drop core modules (is_core expects the "Foo::Bar" form)
+    require Module::CoreList;
+    my @noncore;
+    for my $m (@modules) {
+        (my $name = $m) =~ s{/}{::}g;
+        $name =~ s{\.pm$}{};
+        push @noncore, $m unless Module::CoreList::is_core($name);
+    }
+    @modules = @noncore;
+
+    # 3+4. packlists -> tree, into a temp dir we throw away
+    my $tmp = tempdir(CLEANUP => 1);
+    my $fatlib = "$tmp/fatlib";
+    my @packlists = $fp->packlists_containing(\@modules);
+    $fp->packlists_to_tree($fatlib, \@packlists);
+
+    # 5. bundle from that temp fatlib
+    local $O{fatlib} = $fatlib;
+    return cmd_bundle($script);
 }
 
-my $main = $boot_text;
-$main = process($main) unless $no_minify;
-$main =~ s/^#!\S+//;
-$main =~ s{use lib[^;]+;}{}g;
+# --------------------------------------------------------------- trace ----
+sub cmd_trace {
+    my (@args) = @_;
 
-if ($inline_plugins) {
+    my $fp = _load_fatpacker;
+
+    my @use;
+    my ($file, $to_stderr);
+    Getopt::Long::Configure('no_ignorecase');
+    Getopt::Long::GetOptionsFromArray(\@args,
+        'to=s'      => \$file,
+        'to-stderr' => \$to_stderr,
+        'use=s'     => \@use,
+    ) or exit 2;
+    die "slimpack trace: --to and --to-stderr are mutually exclusive\n"
+        if $file && $to_stderr;
+
+    my $script = shift @args;
+    die "slimpack trace: missing boot script\n" unless defined $script;
+
+    $file ||= 'fatpacker.trace';
+    if (!$to_stderr and -e $file) {
+        unlink $file or die "Couldn't remove old trace file: $!";
+    }
+    my $arg = $to_stderr ? '>&STDERR' : ">>${file}";
+    $fp->trace(use => \@use, args => [$script, @args], output => $arg);
+}
+
+# --------------------------------------------------------- packlists ----
+sub cmd_packlists_for {
+    my (@args) = @_;
+    my $fp = _load_fatpacker;
+    my @packlists = $fp->packlists_containing(\@args);
+    print "$_\n" for @packlists;
+}
+
+# ---------------------------------------------------------------- tree ----
+sub cmd_tree {
+    my (@args) = @_;
+    my $fp = _load_fatpacker;
+    $fp->packlists_to_tree($O{fatlib}, \@args);
+}
+
+# ------------------------------------------------------------- bundle ----
+sub cmd_bundle {
+    my ($script) = @_;
+
+    _load_slimpacker;
+    my $lib    = $O{lib};
+    my $fatlib = $O{fatlib};
+    my $have_program = @{$O{e}||[]} || @{$O{E}||[]};
+    die "slimpack bundle: missing boot script\n"
+        if !defined $script && !$have_program;
+    if (defined $script && $have_program) {
+        warn "slimpack: ignoring script $script (using -e/-E)\n";
+    }
+
+    my @pm_files;
+    File::Find::find({ wanted => sub {
+        return unless /\.pm$/;
+        push @pm_files, $File::Find::name;
+    }, no_chdir => 1 }, grep { -d } ($fatlib, $lib));
+
+    my $boot_text = _boot_text($script);
+    my $strip_re = qr{^(?:\Q$lib\E|\Q$fatlib\E)/}x;
+
+    # lib class index for plugin inlining
     my %classes;
     for my $path (@pm_files) {
         next unless $path =~ m{^\Q$lib\E/};
@@ -120,25 +147,266 @@ if ($inline_plugins) {
         $cp =~ s{\.pm$}{};
         $classes{$cp} = 1;
     }
-    $main = inline_plugins($main, \%classes);
+
+    # Decide which files to bundle
+    my @paths_to_bundle;
+    if ($O{bundle_lib_all}) {
+        @paths_to_bundle = sort @pm_files;
+    } else {
+        my (%lib_path, %fatlib_mod);
+        for my $path (@pm_files) {
+            (my $mod = $path) =~ s/$strip_re//;
+            $mod =~ s{/}{::}g;
+            $mod =~ s{\.pm$}{};
+            if ($path =~ m{^\Q$fatlib\E/}) {
+                $fatlib_mod{$mod} = 1;
+            } elsif ($path =~ m{^\Q$lib\E/}) {
+                $lib_path{$mod} = $path;
+            }
+        }
+        my %to_bundle;
+        for my $path (@pm_files) {
+            next unless $path =~ m{^\Q$fatlib\E/};
+            $to_bundle{$path} = 1;
+        }
+        my %seen;
+        my @unresolved;
+        my $enqueue;
+        $enqueue = sub {
+            my ($mod) = @_;
+            return if $seen{$mod}++;
+            my $path = $lib_path{$mod};
+            if (!defined $path) {
+                push @unresolved, $mod unless $fatlib_mod{$mod};
+                return;
+            }
+            return if $to_bundle{$path};
+            $to_bundle{$path} = 1;
+            my $src = do { local $/; open my $fh, '<', $path or die "Cannot read $path: $!"; <$fh> };
+            $enqueue->($_) for module_deps($src);
+        };
+        $enqueue->($_) for module_deps($boot_text);
+        if ($O{inline_plugins}) {
+            my $searched = plugin_search_paths($boot_text);
+            if (%$searched) {
+                for my $ns (sort keys %$searched) {
+                    for my $cp (sort grep { m{^\Q$ns\E::[^:]+$} } keys %classes) {
+                        $enqueue->($cp);
+                    }
+                }
+            }
+        }
+        if (@unresolved) {
+            warn "slimpack: unresolved dependencies: @unresolved\n";
+        }
+        @paths_to_bundle = sort keys %to_bundle;
+    }
+
+    # path -> meta for rename decision and %INC keys
+    my %meta;
+    for my $path (@paths_to_bundle) {
+        my $is_fatlib = ($path =~ m{^\Q$fatlib\E/});
+        (my $inc = $path) =~ s/$strip_re//;
+        $meta{$path} = { fatlib => $is_fatlib, inc_key => $inc };
+    }
+
+    my @modules;
+    for my $path (@paths_to_bundle) {
+        open my $fh, '<', $path or die "Cannot read $path: $!";
+        my $src = do { local $/; <$fh> };
+        close $fh;
+        my $out = $O{no_minify} ? $src : process($src, rename => !$meta{$path}{fatlib});
+        $out =~ s/^#!\S+//;
+        push @modules, $out;
+    }
+
+    my $main = $boot_text;
+    $main = process($main) unless $O{no_minify};
+    $main =~ s/^#!\S+//;
+    $main =~ s{use lib[^;]+;}{}g;
+    $main = inline_plugins($main, \%classes) if $O{inline_plugins};
+
+    my @inc_entries = map { $meta{$_}{inc_key} } @paths_to_bundle;
+
+    my $out = "#!/usr/bin/perl\n";
+    $out .= "BEGIN{" . join('', map { "\$INC{'$_'}=1;" } @inc_entries) . "}\n";
+    $out .= $_ for @modules;
+    $out .= $main;
+
+    if ($O{output} eq '-') {
+        print $out;
+    } else {
+        open my $fh, '>', $O{output} or die "Cannot write $O{output}: $!";
+        print $fh $out;
+        close $fh;
+        chmod 0755, $O{output};
+    }
 }
 
-my @inc_entries;
-for my $path (sort @pm_files) {
-    (my $k = $path) =~ s/$strip_re//;
-    push @inc_entries, $k;
-}
-
-my $out = "#!/usr/bin/perl\n";
-$out .= "BEGIN{" . join('', map { "\$INC{'$_'}=1;" } @inc_entries) . "}\n";
-$out .= $_ for @modules;
-$out .= $main;
-
-if ($output eq '-') {
-    print $out;
-} else {
-    open my $fh, '>', $output or die "Cannot write $output: $!";
-    print $fh $out;
+sub _boot_text {
+    my ($script) = @_;
+    if (@{$O{e}||[]} || @{$O{E}||[]}) {
+        return perl_switches($O{m}||[], $O{M}||[], $O{e}||[], $O{E}||[]);
+    }
+    open my $fh, '<', $script or die "Cannot read boot script $script: $!";
+    my $content = do { local $/; <$fh> };
     close $fh;
-    chmod 0755, $output;
+    return perl_switches($O{m}||[], $O{M}||[], []) . $content;
 }
+
+sub _usage {
+    return <<'USAGE';
+slimpack — build a fatpacked, minified standalone Perl script.
+
+By default ('pack') runs the whole pipeline by calling App::FatPacker:
+trace the script, drop core modules, resolve packlists, copy to a temp
+fatlib, then minify + inline plugins and emit the standalone script.
+
+Usage: slimpack [OPTIONS] [COMMAND]
+
+Commands:
+  (default)   [OPTIONS] script       full pipeline: trace, drop core, packlists,
+                                     tree into a temp fatlib, bundle
+  trace       [--to=FILE|--to-stderr] [--use=MODULE] script
+  packlists-for MODULE...
+  tree        [PACKLIST ...]
+  bundle      [OPTIONS] script       minify + bundle only (uses --lib/--fatlib)
+
+Options (pack and bundle):
+  -o, --output FILE    write the bundled script to FILE (default: a.out)
+  --lib DIR            project .pm sources (default: lib)
+  --fatlib DIR         fatpacked module tree (default: fatlib; pack uses a temp one)
+  --no-minify          bundle verbatim, skipping the PPI minification pass
+  --no-inline-plugins  keep Module::Pluggable as a runtime dependency
+  --bundle-lib-all     include every .pm under --lib, even if unreferenced
+  -m/-M/-e/-E          build the boot program from perl-binary switches
+USAGE
+}
+
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
+my $subcmd = 'pack';
+if (@ARGV && $ARGV[0] =~ /^(?:pack|trace|packlists-for|tree|bundle)$/) {
+    $subcmd = $ARGV[0];
+    shift @ARGV;
+}
+
+# Global bundler options are parsed here, before dispatch, so they work on
+# pack and bundle. trace / packlists-for / tree parse their own options.
+%O = (lib => 'lib', fatlib => 'fatlib', output => 'a.out',
+      inline_plugins => 1, no_minify => 0, bundle_lib_all => 0,
+      m => [], M => [], e => [], E => []);
+
+if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
+    Getopt::Long::Configure('no_ignorecase');
+    my $ok = Getopt::Long::GetOptionsFromArray(\@ARGV,
+        'lib=s'             => \$O{lib},
+        'fatlib=s'          => \$O{fatlib},
+        'o|output=s'        => \$O{output},
+        'no-minify'         => \$O{no_minify},
+        'no-inline-plugins' => sub { $O{inline_plugins} = 0 },
+        'bundle-lib-all'    => \$O{bundle_lib_all},
+        'm=s@'              => $O{m},
+        'M=s@'              => $O{M},
+        'e=s@'              => $O{e},
+        'E=s@'              => $O{E},
+        'help'              => \my $help,
+    ) or exit 2;
+    if ($help) { print _usage(); exit 0; }
+}
+
+if ($subcmd eq 'pack') {
+    cmd_pack(@ARGV);
+} elsif ($subcmd eq 'trace') {
+    cmd_trace(@ARGV);
+} elsif ($subcmd eq 'packlists-for') {
+    cmd_packlists_for(@ARGV);
+} elsif ($subcmd eq 'tree') {
+    cmd_tree(@ARGV);
+} elsif ($subcmd eq 'bundle') {
+    cmd_bundle(@ARGV);
+}
+
+=head1 NAME
+
+slimpack - build a fatpacked, minified standalone Perl script
+
+=head1 SYNOPSIS
+
+  slimpack [options] script
+  slimpack [options] -e/-E 'code' [-m/-M module ...]
+  slimpack trace   [--to=FILE|--to-stderr] [--use=MODULE] script
+  slimpack packlists-for MODULE...
+  slimpack tree    [PACKLIST ...]
+  slimpack bundle  [options] script
+
+=head1 DESCRIPTION
+
+By default (C<pack>) slimpack drives the whole fatpack pipeline internally by
+calling App::FatPacker's methods: it traces the boot script, drops core modules
+with Module::CoreList, resolves their packlists, copies the module sources into
+a temporary fatlib, then minifies and inlines plugins and emits a single
+standalone C<#!/usr/bin/perl> script.
+
+Each pipeline step is also exposed as its own subcommand with the same arguments
+as fatpack, so the individual steps can be run by hand.
+
+=head1 OPTIONS
+
+=over 8
+
+=item -o, --output FILE
+
+Write the bundled script to FILE (default a.out; use C<-> for stdout).
+
+=item --lib DIR
+
+Project C<.pm> sources (default C<lib>).
+
+=item --fatlib DIR
+
+Fatpacked module tree (default C<fatlib>; C<pack> uses a temporary one).
+
+=item --no-minify
+
+Bundle modules and boot program verbatim, skipping the PPI minification pass.
+
+=item --no-inline-plugins
+
+Keep Module::Pluggable as a runtime dependency instead of inlining plugins.
+
+=item --bundle-lib-all
+
+Include every C<.pm> under --lib, even if not referenced. By default only
+statically-reachable lib modules are bundled; fatlib is always fully included.
+
+=item -m MODULE
+
+Use MODULE with no imports (like perl C<-m>).
+
+=item -M MODULE[=list]
+
+Use MODULE, optional import list or version (like perl C<-M>).
+
+=item -e CODE
+
+Code to bundle; may be repeated (like perl C<-e>).
+
+=item -E CODE
+
+Same as C<-e>, but enables all features (like perl C<-E>).
+
+=back
+
+=head1 AUTHOR
+
+Nicolas Mendoza E<lt>mendoza@pvv.ntnu.noE<gt>
+
+=head1 LICENSE
+
+Artistic License 2.0.
+
+=head1 SEE ALSO
+
+App::FatPacker, fatpack, App::SlimPacker

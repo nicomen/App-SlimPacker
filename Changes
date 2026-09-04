@@ -1,0 +1,11 @@
+Revision history for App-SlimPacker
+
+0.01  2026-09-04
+    - Initial release
+    - PPI-based minifier (process) with variable renaming
+    - CLI bundler (slimpack) with static dependency resolution
+    - Module::Pluggable search_path inlining
+    - Default 'pack' pipeline calls App::FatPacker's methods internally
+      (trace -> Module::CoreList filter -> packlists -> tree -> bundle)
+    - trace / packlists-for / tree / bundle exposed as subcommands
+      with the same arguments as fatpack

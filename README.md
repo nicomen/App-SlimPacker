@@ -3,29 +3,28 @@
 Fatpack-style bundler with PPI-based minification for standalone Perl scripts.
 
 `slimpack` turns a boot script plus its module tree into a single
-self-contained, minified `#!/usr/bin/perl` script:
+self-contained, minified `#!/usr/bin/perl` script. By default it runs the whole
+`fatpack` pipeline internally (via `App::FatPacker`'s methods):
 
-1. **`fatpack`** (from the App::FatPacker distribution) *traces* the boot script
-   to discover which modules it loads, copies their sources into `fatlib/` and
-   runs a `Module::CoreList` filter so only non-core modules are bundled.
-2. **`slimpack`** (this package) reads every `.pm` under the project `lib/`
-   and `fatlib/`, minifies each with `App::SlimPacker::process()`, and emits
-   the final script — shebang, `%INC` preamble, minified modules, boot script —
-   on stdout.
+1. **trace** the boot script to discover which modules it loads,
+2. **drop** core modules with a `Module::CoreList` filter,
+3. **resolve** the surviving modules' `.packlist` files,
+4. **copy** their sources into a temporary `fatlib/`,
+5. **minify** each reachable `.pm` from `lib/` plus every `.pm` from `fatlib/`
+   with `App::SlimPacker::process()`, and emit the final script — shebang,
+   `%INC` preamble, minified modules, boot script.
 
-It is project-agnostic: no search paths or class layouts are baked in.
+Each step is also available as its own subcommand (see Usage). It is
+project-agnostic: no search paths or class layouts are baked in.
 
 ## Layout
 
 | File | Purpose |
 | --- | --- |
-| `lib/App/SlimPacker.pm` | The minifier (`process`, `name_gen`, `needs_space`) |
+| `lib/App/SlimPacker.pm` | The minifier (`process`, `name_gen`, `needs_space`) and bundling helpers |
 | `bin/slimpack` | CLI bundler that assembles the final script |
-| `bin/minify.pl` | Simpler standalone in-place minifier (comments/whitespace only) |
 | `t/slimpack.t` | Tests for the minifier |
 | `t/cli.t` | End-to-end tests for the `slimpack` CLI |
-| `t/minify.t` | Tests for `minify.pl` |
-| `legacy/` | The original one-file `pack.pl` bundler and its test, kept for reference |
 
 ## Installation
 
@@ -36,17 +35,28 @@ make test
 make install        # installs bin/slimpack to your perl's bin dir
 ```
 
-Requires `PPI` (not a core module).
+Requires `PPI`, `App::FatPacker` and `Module::CoreList` (none are core modules).
 
 ## Usage
 
-PAR::Packer `pp` style with perl-binary switches: `-o` names the output
-(`chmod +x`'d), and the program comes from a script argument or from
-`-m/-M/-e/-E`.
+By default `slimpack` runs the whole fatpack pipeline internally (calling
+`App::FatPacker`'s methods, no shelling out): trace the boot script, drop core
+modules via `Module::CoreList`, resolve their `.packlist` files, copy the
+sources into a temporary `fatlib/`, then minify and emit the standalone script.
+Each step is also exposed as a subcommand with the same arguments as `fatpack`:
 
 ```sh
-slimpack [options] script
-slimpack [options] -e/-E 'code' [-m/-M module ...]
+slimpack [OPTIONS] [COMMAND] [ARGS]
+
+# default 'pack' — full pipeline
+slimpack [OPTIONS] script
+slimpack [OPTIONS] -e/-E 'code' [-m/-M module ...]
+
+# individual steps (fatpack-compatible args)
+slimpack trace        [--to=FILE|--to-stderr] [--use=MODULE] script
+slimpack packlists-for MODULE...
+slimpack tree         [PACKLIST ...]
+slimpack bundle       [OPTIONS] script          # minify+bundle only (--lib/--fatlib)
 
   script               boot script to bundle (ignored when -e/-E is given)
   -m module            use module with no imports  (like perl -m)
@@ -56,20 +66,24 @@ slimpack [options] -e/-E 'code' [-m/-M module ...]
   -o, --output FILE    write the bundled script to FILE and chmod +x
                        (default a.out; use '-' for stdout)
   --lib DIR            project .pm sources  (default lib)
-  --fatlib DIR         fatpacked core-module tree  (default fatlib)
+  --fatlib DIR         fatpacked core-module tree  (default fatlib; pack uses a temp one)
   --no-minify          bundle modules and boot program verbatim
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
+  --bundle-lib-all     include every .pm under --lib, even if not referenced
+                       from the boot program (default: only statically-reachable
+                       lib modules are bundled; fatlib is always fully included)
 ```
 
-Module discovery still scans `--lib`/`--fatlib`, so modules referenced by `-M`
-are only bundled if their `.pm` files are in those trees (e.g. after running
-the `fatpack trace ... tree` pipeline); like perl, counterparts already present
-on the target system work either way.
+Module discovery resolves the static dependency tree from `--lib` and fully
+includes what `pack` collected into `fatlib`, so modules referenced by `-M` or
+by `use base`/`use parent` are only bundled if their `.pm` files are in those
+trees; like perl, counterparts already present on the target system work either
+way. Pass `--bundle-lib-all` to include every `.pm` under `--lib` regardless.
 
 Examples:
 
 ```sh
-# from this repo root, bundling a host project's boot script
+# from this repo root, bundling a host project's boot script (full pipeline)
 perl -Ilib bin/slimpack -o myapp bin/boot
 
 # a one-liner program, pp/perl style
