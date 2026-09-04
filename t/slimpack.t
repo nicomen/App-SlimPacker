@@ -53,6 +53,8 @@ use App::SlimPacker qw(process name_gen needs_space perl_switches plugin_search_
     my $ary = inline_plugins('use Module::Pluggable (search_path => [q{App::Foo}, q{App::Bar}]);' . "\n" . 'my @p = plugins();', $classes);
     like $ary, qr/"App::Bar::X"/,     'arrayref search_path matches both namespaces';
     like $ary, qr/"App::Foo::A"/,     'arrayref search_path matches both namespaces';
+    like $ary, qr/require "App\/Foo\/A\.pm";/, 'inlined plugin gets a require to load it';
+    like $ary, qr/require "App\/Foo\/B\.pm";/, 'each inlined plugin gets its own require';
     is inline_plugins('print 1;', $classes), 'print 1;', 'no Module::Pluggable → unchanged';
     my $kept = inline_plugins('use Module::Pluggable ();' . "\n" . 'my @p = plugins();', $classes);
     like $kept, qr/Module::Pluggable/, 'no search_path → Module::Pluggable kept';
@@ -79,6 +81,24 @@ is name_gen(27), 'ab', 'name_gen(27) = ab';
     my $src = "use strict;\n\n\nuse warnings;\n";
     my $out = process($src);
     unlike $out, qr/\n\n/, 'blank lines collapsed';
+}
+
+# ── process: `use Foo VERSION (LIST)` keeps the space before the paren ────
+# `use Foo 5.57(qw/x/)` (no space) is a Perl syntax error.
+{
+    my $src = "use Exporter 5.57   (qw/import/);\n1;\n";
+    my $out = process($src);
+    like $out, qr/5\.57 \(/, 'space preserved between VERSION and (LIST)';
+    ok eval $out, 'minified use VERSION(LIST) still compiles';
+}
+
+# ── process: newline-split postfix `if` keeps a space before the keyword ──
+# `push @x, $path\n  if $cond` must not become `$pathif$cond`.
+{
+    my $src = "my (\@dirs, \$path);\npush \@dirs, \$path\n  if \$path =~ /x/;\n1;\n";
+    my $out = process($src);
+    unlike $out, qr/\$pathif/, 'no bare-var/keyword merge across a newline';
+    ok(do { no warnings 'uninitialized'; eval $out }, 'minified newline-split postfix if compiles');
 }
 
 # ── process: rename => 0 disables renaming ────────────────────────────────

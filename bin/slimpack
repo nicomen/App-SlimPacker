@@ -46,6 +46,7 @@ sub cmd_pack {
     my $script = shift @args;
 
     my $fp = _load_fatpacker;
+    _load_slimpacker;
 
     # 1. trace (slurp from STDOUT)
     my $trace = $fp->trace(args => [$script, @args]);
@@ -61,15 +62,53 @@ sub cmd_pack {
     }
     @modules = @noncore;
 
-    # 3+4. packlists -> tree, into a temp dir we throw away
+    # 3+4. packlists -> tree, into a temp dir we throw away. Debian- and
+    # hand-installed modules have no .packlist, so any noncore dep that fatpack
+    # couldn't resolve is copied from its @INC path instead.
     my $tmp = tempdir(CLEANUP => 1);
     my $fatlib = "$tmp/fatlib";
     my @packlists = $fp->packlists_containing(\@modules);
     $fp->packlists_to_tree($fatlib, \@packlists);
+    _bundle_unpacklisted($fp, $fatlib, $_) for @modules;
 
     # 5. bundle from that temp fatlib
     local $O{fatlib} = $fatlib;
     return cmd_bundle($script);
+}
+
+# Copy modules that fatpack couldn't locate a .packlist for into the fatlib,
+# resolving each from its real @INC path. Recurses into any dependency of those
+# modules that is loadable, non-core, and likewise missing a reachable packlist.
+my (%resolved, %copying);
+sub _bundle_unpacklisted {
+    my ($fp, $fatlib, $mod) = @_;
+
+    return if $copying{$mod}++;          # break cycles
+    my $file;
+    if (exists $resolved{$mod}) {
+        $file = $resolved{$mod};
+    } else {
+        local @INC = ('lib', @INC);
+        my $ok = eval { require $mod; 1 };
+        $file = $ok ? $INC{$mod} : undef;
+        $resolved{$mod} = $file || '';
+    }
+    my $target = "$fatlib/$mod";
+    if ($file && -f $file && !-f $target) {
+        require File::Basename; require File::Path; require File::Copy;
+        File::Path::mkpath(File::Basename::dirname($target));
+        File::Copy::copy($file, $target)
+            or warn "slimpack: cannot copy $file: $!\n";
+        my $src = do { local $/; open my $fh, '<', $file or die "Cannot read $file: $!"; <$fh> };
+        for my $dep (module_deps($src)) {
+            (my $name = $dep) =~ s{/}{::}g; $name =~ s{\.pm$}{};
+            next if Module::CoreList::is_core($name);
+            local $SIG{__WARN__} = sub {};
+            my ($dpath) = $fp->packlists_containing([$dep]);
+            _bundle_unpacklisted($fp, $fatlib, $dep) unless $dpath;
+        }
+    }
+    delete $copying{$mod};
 }
 
 # --------------------------------------------------------------- trace ----
@@ -197,7 +236,16 @@ sub cmd_bundle {
             }
         }
         if (@unresolved) {
-            warn "slimpack: unresolved dependencies: @unresolved\n";
+            my @genuine;
+            require Module::CoreList;
+            for my $mod (@unresolved) {
+                (my $name = $mod) =~ s{/}{::}g;
+                $name =~ s{\.pm$}{};
+                push @genuine, $mod unless Module::CoreList::is_core($name);
+            }
+            if (@genuine) {
+                warn "slimpack: unresolved dependencies: @genuine\n";
+            }
         }
         @paths_to_bundle = sort keys %to_bundle;
     }
@@ -226,11 +274,31 @@ sub cmd_bundle {
     $main =~ s{use lib[^;]+;}{}g;
     $main = inline_plugins($main, \%classes) if $O{inline_plugins};
 
+    # Lazy @INC hook (mirrors App::FatPacker): bundled module sources are
+    # evaluated exactly when `require`d, so intra-module dependency ordering is
+    # preserved instead of emitting everything top-to-bottom eagerly.
     my @inc_entries = map { $meta{$_}{inc_key} } @paths_to_bundle;
+    my %code_by_file;
+    @code_by_file{@inc_entries} = @modules;
 
+    use B qw(perlstring);
     my $out = "#!/usr/bin/perl\n";
-    $out .= "BEGIN{" . join('', map { "\$INC{'$_'}=1;" } @inc_entries) . "}\n";
-    $out .= $_ for @modules;
+    $out .= "BEGIN{\n";
+    $out .= "  my \%sl = (\n";
+    for my $inc (@inc_entries) {
+        $out .= "    " . perlstring($inc) . " => " . perlstring($code_by_file{$inc}) . ",\n";
+    }
+    $out .= "  );\n";
+    $out .= "  my \$class = 'SlimPacked::' . (0+%sl);\n";
+    $out .= "  no strict 'refs';\n";
+    $out .= "  *{(\$class).'::INC'} = sub {\n";
+    $out .= "    my (\$self, \$file) = \@_;\n";
+    $out .= "    return unless my \$code = \$sl{\$file};\n";
+    $out .= "    open my \$fh, '<', \\\$code or die \"slimpack load \$file: \$!\";\n";
+    $out .= "    return \$fh;\n";
+    $out .= "  };\n";
+    $out .= "  unshift \@INC, bless \\%sl, \$class;\n";
+    $out .= "}\n";
     $out .= $main;
 
     if ($O{output} eq '-') {

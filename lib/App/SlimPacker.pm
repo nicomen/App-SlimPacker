@@ -17,6 +17,10 @@ sub needs_space {
     return 1 if $lr =~ /Symbol/ && $rr =~ /Symbol/;
     return 1 if $lc =~ /\w$/ && $rc =~ /^['"\/]/;
     return 1 if $lr =~ /Regexp/ && $rc =~ /^\w/;
+    # `use Foo VERSION (LIST)` needs the space before the paren; dropping it
+    # (e.g. `use Foo 5.57(qw/x/)`) is a Perl syntax error. The paren arrives as
+    # a Structure whose content starts with '('.
+    return 1 if $lr =~ /Number/ && $rc =~ /^\(/;
     return 0;
 }
 
@@ -116,13 +120,11 @@ sub process {
         my $ref = ref($tok);
 
         if ($ref eq 'PPI::Token::Whitespace') {
-            if ($tok->content =~ /\n/) {
-                $tok->set_content('');
-            } else {
-                my $prev = $tok->previous_sibling;
-                my $next = $tok->next_sibling;
-                $tok->set_content(($prev && $next && needs_space($prev, $next)) ? ' ' : '');
-            }
+            my $prev = $tok->previous_sibling;
+            my $next = $tok->next_sibling;
+            $prev = $prev->previous_sibling while $prev && ref($prev) eq 'PPI::Token::Whitespace';
+            $next = $next->next_sibling     while $next && ref($next) eq 'PPI::Token::Whitespace';
+            $tok->set_content(($prev && $next && needs_space($prev, $next)) ? ' ' : '');
         } elsif ($rename_vars && ($ref eq 'PPI::Token::Symbol' || $ref eq 'PPI::Token::ArrayIndex')) {
             my ($sigil, $name) = $tok->content =~ /^((?:\$#|[\$\@\%]))(.+)$/ or do {
                 $tok = $tok->next_token; next;
@@ -263,9 +265,12 @@ sub inline_plugins {
         }
     }
 
-    my $list = join(',', map { "\"$_\"" } @plugins);
-    $program =~ s{\buse\s+Module::Pluggable\s*\(.*?\)\s*;}{}gs;
-    $program =~ s{plugins\(\)}{($list)}g;
+my $list = join(',', map { "\"$_\"" } @plugins);
+    my $requires = join '', map {
+        (my $path = $_) =~ s{::}{/}g; $path .= '.pm'; "require \"$path\";"
+    } @plugins;
+    $program =~ s{\buse\s+Module::Pluggable\s*\(.*?\)\s*;}{$requires}gs;
+    $program =~ s{plugins\(\)}{($list)}gs;
     return $program;
 }
 

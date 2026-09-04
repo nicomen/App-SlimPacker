@@ -103,7 +103,9 @@ FAT
     ok -x "$td/myapp_bundled", 'output file is executable';
     $c = file_content("$td/myapp_bundled");
     like $c, qr/^#!\/usr\/bin\/perl\n/, 'shebang first line';
-    like $c, qr/\$INC\{'App\/MyMod\.pm'\}=1;/, 'BEGIN %INC prefilled';
+    like $c, qr/SlimPacked::/, 'lazy @INC hook emitted';
+    like $c, qr/"App\/MyMod\.pm" =>/, 'bundled module source held in hook map';
+    unlike $c, qr/\$INC\{'App\/MyMod\.pm'\}=1;/, 'no eager %INC prefill';
     unlike $c, qr/# keep me/, 'module comments minified (default)';
     unlike $c, qr/# boot comment/, 'program comments minified (default)';
     unlike $c, qr/\$who/, 'short variable renamed (strings with it would block, fixture avoids that)';
