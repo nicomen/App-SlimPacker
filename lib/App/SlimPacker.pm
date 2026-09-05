@@ -338,7 +338,7 @@ hello-world into a self-contained script:
     package main;
     print MyGreeter->new->greet;
 
-with Moo installed into a local::lib (C<cpanm --local-lib ./local Moo>):
+with Moo on the module path:
 
     fatpack pack helloworld.pl > helloworld.fatpack.pl
     slimpack -o helloworld.slimpack.pl helloworld.pl

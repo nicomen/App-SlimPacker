@@ -125,13 +125,6 @@ Both tools pack a program plus its module tree into one self-contained script.
 The example below was run in a scratch directory on perl 5.40.1 / Debian; both
 tools produced a working "Hello, world!" — only the sizes differ.
 
-Install `Moo` into a fresh local::lib so `fatpack` can find its `.packlist`:
-
-```sh
-cpanm --local-lib ./local Moo
-eval "$(perl -Mlocal::lib=./local)"
-```
-
 Save this as `helloworld.pl`:
 
 ```perl
