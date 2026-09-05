@@ -70,6 +70,7 @@ slimpack bundle       [OPTIONS] script          # minify+bundle only (--lib/--fa
   --lib DIR            project .pm sources  (default lib)
   --fatlib DIR         fatpacked core-module tree  (default fatlib; pack uses a temp one)
   --no-minify          bundle modules and boot program verbatim
+  --no-rename          minify but leave variable names untouched
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
   --bundle-lib-all     include every .pm under --lib, even if not referenced
                        from the boot program (default: only statically-reachable
@@ -113,7 +114,8 @@ This is on by default; disable with `--no-inline-plugins`. Boot scripts without
   `<...>` readlines and backticks, plus `%KEEP` names, ALL_CAPS names and
   single-character names. `local`/`our` declarations are left untouched
   (they may be package globals read via `$PKG::name`). Pass `rename => 0`
-  to disable renaming.
+  to disable renaming via the API, or `--no-rename` on the CLI; pass
+  `--no-minify` to skip the whole pass.
 
 Because variable renaming can silently break code, the test suite pinpoints
 every edge case. Bundlers typically run `slimpack` with `rename` disabled for

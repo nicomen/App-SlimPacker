@@ -307,7 +307,7 @@ sub cmd_bundle {
         open my $fh, '<', $path or die "Cannot read $path: $!";
         my $src = do { local $/; <$fh> };
         close $fh;
-        my $out = $O{no_minify} ? $src : process($src, rename => !$meta{$path}{fatlib});
+        my $out = $O{no_minify} ? $src : process($src, rename => $O{no_rename} ? 0 : !$meta{$path}{fatlib});
         $out =~ s/^#!\S+//;
         push @modules, $out;
     }
@@ -389,6 +389,7 @@ Options (pack and bundle):
   --lib DIR            project .pm sources (default: lib)
   --fatlib DIR         fatpacked module tree (default: fatlib; pack uses a temp one)
   --no-minify          bundle verbatim, skipping the PPI minification pass
+  --no-rename          minify but leave variable names untouched
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
   --bundle-lib-all     include every .pm under --lib, even if unreferenced
   -m/-M/-e/-E          build the boot program from perl-binary switches
@@ -408,6 +409,7 @@ if (@ARGV && $ARGV[0] =~ /^(?:pack|trace|packlists-for|tree|bundle)$/) {
 # pack and bundle. trace / packlists-for / tree parse their own options.
 %O = (lib => 'lib', fatlib => 'fatlib', output => 'a.out',
       inline_plugins => 1, no_minify => 0, bundle_lib_all => 0,
+      no_rename => 0,
       m => [], M => [], e => [], E => []);
 
 if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
@@ -417,6 +419,7 @@ if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
         'fatlib=s'          => \$O{fatlib},
         'o|output=s'        => \$O{output},
         'no-minify'         => \$O{no_minify},
+        'no-rename'         => \$O{no_rename},
         'no-inline-plugins' => sub { $O{inline_plugins} = 0 },
         'bundle-lib-all'    => \$O{bundle_lib_all},
         'm=s@'              => $O{m},
@@ -483,6 +486,11 @@ Fatpacked module tree (default C<fatlib>; C<pack> uses a temporary one).
 =item --no-minify
 
 Bundle modules and boot program verbatim, skipping the PPI minification pass.
+
+=item --no-rename
+
+Minify but leave variable names untouched (perl C<process(..., rename => 0)>).
+The default minifies and renames C<my> variables.
 
 =item --no-inline-plugins
 

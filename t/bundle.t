@@ -184,6 +184,14 @@ FAT
     like $c, qr/# boot comment/, '--no-minify keeps program comments';
     like $c, qr/\$who/, '--no-minify keeps variable names';
 
+    # -- no-rename: minify (drop comments) but leave variable names untouched
+    ($out, $rc) = run_cli('-o', "$td/nr", '--no-rename', '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, '--no-rename build exits 0';
+    $c = file_content("$td/nr");
+    unlike $c, qr/# keep me/, '--no-rename minifies module comments';
+    like $c, qr/\$who/, '--no-rename keeps variable names';
+    is `"$td/nr"`, "hi cli\n", '--no-rename bundle runs standalone';
+
     # -- plugin inlining (default on)
     ($out, $rc) = run_cli('-o', "$td/lab_bundled", '--lib', "$td/lib", "$td/bin/lab");
     is $rc, 0, 'inline-plugins build exits 0';
