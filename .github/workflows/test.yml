@@ -12,7 +12,7 @@ jobs:
 
     strategy:
       matrix:
-        perl: [ '5.32', '5.36', '5.38' ]
+        perl: [ '5.32', '5.36', '5.38', '5.40', '5.44' ]
 
     name: Perl ${{ matrix.perl }}
 
