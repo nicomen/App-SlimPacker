@@ -328,10 +328,24 @@ plugin lists, and build perl-style switch programs from C<-m>/C<-M>/C<-e>/C<-E>
 arguments.
 
 Unlike C<fatpack>, which copies bundled modules verbatim, the C<slimpack>
-pipeline runs every module through the PPI minifier.  Packing the same C<Moo>
-hello-world (one attribute, one method) into a self-contained script: C<fatpack>
-produced 294 KB across 9,929 lines, C<slimpack> 59 KB across 27 lines, both
-behaving identically with no C<Moo> installed.  Sizes vary with the module set.
+pipeline runs every module through the PPI minifier.  Packing this C<Moo>
+hello-world into a self-contained script:
+
+    package MyGreeter;
+    use Moo;
+    has name => (is => 'ro', default => sub { 'world' });
+    sub greet { my $self = shift; return "Hello, " . $self->name . "!\n"; }
+    package main;
+    print MyGreeter->new->greet;
+
+with Moo installed into a local::lib (C<cpanm --local-lib ./local Moo>):
+
+    fatpack pack helloworld.pl > helloworld.fatpack.pl
+    slimpack -o helloworld.slimpack.pl helloworld.pl
+
+C<fatpack> produced 294 KB across 9,929 lines, C<slimpack> 59 KB across 27
+lines; both print C<Hello, world!> with no C<Moo> and no C<PERL5LIB> at run
+time.  Sizes vary with the module set.
 
 =head1 EXPORTS
 

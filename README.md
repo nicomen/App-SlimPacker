@@ -121,9 +121,40 @@ every edge case. Bundlers typically run `slimpack` with `rename` disabled for
 
 ## Fatpack vs SlimPacker
 
-A hello-world program defining a `Moo` class (one attribute, one method), that
-prints "Hello, world!" — packed on the same system and `PERL5LIB` into a
-single self-contained script:
+Both tools pack a program plus its module tree into one self-contained script.
+The example below was run in a scratch directory on perl 5.40.1 / Debian; both
+tools produced a working "Hello, world!" — only the sizes differ.
+
+Install `Moo` into a fresh local::lib so `fatpack` can find its `.packlist`:
+
+```sh
+cpanm --local-lib ./local Moo
+eval "$(perl -Mlocal::lib=./local)"
+```
+
+Save this as `helloworld.pl`:
+
+```perl
+package MyGreeter;
+use Moo;
+
+has name => (is => 'ro', default => sub { 'world' });
+
+sub greet {
+    my $self = shift;
+    return "Hello, " . $self->name . "!\n";
+}
+
+package main;
+print MyGreeter->new->greet;
+```
+
+Pack it with both tools:
+
+```sh
+fatpack pack helloworld.pl > helloworld.fatpack.pl
+slimpack -o helloworld.slimpack.pl helloworld.pl
+```
 
 | | `fatpack pack` | `slimpack` |
 | --- | --- | --- |
@@ -132,11 +163,16 @@ single self-contained script:
 
 Both bundles inline the modules the program loads (the `Moo` tree:
 `Role::Tiny`, `Sub::Quote`, `Sub::Defer`, `Class::Method::Modifiers`, the
-`Method::Generate::*` builders) and run identically with no `PERL5LIB` and no
-installed `Moo` — `fatpack` copies each module verbatim, comments and POD
-included, while `slimpack` sends them through the PPI minifier and collapses
-them onto a handful of long lines. Measured on perl 5.40.1; sizes vary with
-the module set.
+`Method::Generate::*` builders) and run standalone — no `Moo`, no `PERL5LIB`:
+
+```sh
+perl helloworld.fatpack.pl    # Hello, world!
+perl helloworld.slimpack.pl   # Hello, world!
+```
+
+`fatpack` copies every module verbatim, comments and POD included; `slimpack`
+sends them through the PPI minifier and collapses the output onto a handful of
+long lines. Measured on perl 5.40.1; exact sizes vary with the module set.
 
 ## Running the tests
 
