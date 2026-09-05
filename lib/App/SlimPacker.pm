@@ -327,13 +327,11 @@ The bundling helpers resolve static dependencies, inline Module::Pluggable
 plugin lists, and build perl-style switch programs from C<-m>/C<-M>/C<-e>/C<-E>
 arguments.
 
-Unlike C<fatpack>, which resolves modules by C<.packlist> file only, the
-C<slimpack> pipeline falls back to a module's original C<@INC> location, so
-distro- or hand-installed modules lacking a packlist are bundled instead of
-being silently dropped.  Packing the C<cpm> client, C<fatpack> produced a
-386 KB / 13,906-line file that omitted seven modules the program loads, while
-the default C<slimpack> output was a complete 488 KB / 123-line file; for a
-flat three-module library, C<fatpack> inlined no modules at all.
+Unlike C<fatpack>, which copies bundled modules verbatim, the C<slimpack>
+pipeline runs every module through the PPI minifier.  Packing the same C<Moo>
+hello-world (one attribute, one method) into a self-contained script: C<fatpack>
+produced 294 KB across 9,929 lines, C<slimpack> 59 KB across 27 lines, both
+behaving identically with no C<Moo> installed.  Sizes vary with the module set.
 
 =head1 EXPORTS
 
