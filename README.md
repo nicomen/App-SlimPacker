@@ -39,7 +39,7 @@ make test
 make install        # installs bin/slimpack and bin/minify to your perl's bin dir
 ```
 
-Requires `PPI`, `App::FatPacker` and `Module::CoreList` (none are core modules).
+Requires `PPI` and `App::FatPacker` (neither is a core module); `Module::CoreList` ships with perl.
 
 ## Usage
 
