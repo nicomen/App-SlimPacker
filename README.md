@@ -119,6 +119,32 @@ Because variable renaming can silently break code, the test suite pinpoints
 every edge case. Bundlers typically run `slimpack` with `rename` disabled for
 `fatlib/` (core modules must not be touched) and enabled for `lib/`.
 
+## Fatpack vs SlimPacker
+
+Both tools pack a program into a single file; the difference shows up on a
+real project. Packing the `cpm` client (v1.1.5; Debian Bookworm, perl
+5.40.1, deps installed partly via the distro, partly by hand):
+
+| | `fatpack pack` | `slimpack` |
+| --- | --- | --- |
+| size | 386 KB | 488 KB |
+| lines | 13,906 | 123 |
+| modules inlined | 41 | 109 |
+| complete | no — 7 used modules missing | yes |
+
+`fatpack` resolves modules by `.packlist` file only, so the seven modules `cpm`
+loads but that were installed without a packlist (`Proc::ForkSafe`,
+`File::Which`, `File::HomeDir`, `Archive::Zip`, `CPAN::02Packages::Search`,
+`Parallel::Pipes::App`, `IPC::Run3`) are silently left out — the smaller
+bundle is simply incomplete. `slimpack` falls back to the modules' original
+`@INC` locations, bundles them too, and minifies the result from 13,906 lines
+to 123. With a flat library (`File::pushd`, `File::Slurp`, `List::MoreUtils`),
+`fatpack pack` emits a 1 KB stub with no modules inlined at all; `slimpack`
+produces a working 34 KB script.
+
+Exact sizes depend on each system's module set, but the completeness gap does
+not.
+
 ## Running the tests
 
 ```sh
