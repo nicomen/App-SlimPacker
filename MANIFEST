@@ -1,3 +1,4 @@
+bin/minify
 bin/slimpack
 Changes
 lib/App/SlimPacker.pm
@@ -8,4 +9,5 @@ README.md
 t/bundle.t
 t/cli.t
 t/deps.t
+t/minify-cli.t
 t/minify.t
