@@ -156,6 +156,7 @@ FAT
     local $ENV{PERL5LIB} = join(':', "$td/deepinc", ($old_p5l3 // ()));
     ($out, $rc) = run_cli('--lib', "$td/lib", '--fatlib', "$td/fatlib", '-o', "$td/deep_bundled", "$td/bin/deepboot");
     is $rc, 0, 'deep-nested build exits 0';
+    diag $out if $rc;
     $c = file_content("$td/deep_bundled");
     like $c, qr/"Deep\/Pkg\.pm" =>/, 'deep module bundled (path normalised)';
     like $c, qr/"Deep\/Pkg\/Sub\.pm" =>/, 'deep submodule bundled (path normalised)';
