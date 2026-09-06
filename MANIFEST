@@ -11,3 +11,5 @@ t/cli.t
 t/deps.t
 t/minify-cli.t
 t/minify.t
+t/rewrite.t
+t/syntax.t
