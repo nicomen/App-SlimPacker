@@ -119,15 +119,19 @@ FAT
     mkpath("$xp/App/Extra");
     write_fixture("$xp/App/Extra/NoPacklist.pm", "package App::Extra::NoPacklist;\nsub msg { 'extra' }\n1;\n");
     write_fixture("$td/bin/eed", "use App::Extra::NoPacklist;\nprint App::Extra::NoPacklist->msg, \"\\n\";\n");
-    my $old_p5l = $ENV{PERL5LIB};
-    local $ENV{PERL5LIB} = join(':', $xp, ($old_p5l // ()));
-    ($out, $rc) = run_cli('--lib', "$td/lib", '--fatlib', "$td/fatlib", '-o', "$td/eed_bundled", "$td/bin/eed");
-    is $rc, 0, 'unpacklisted-module build exits 0';
-    $c = file_content("$td/eed_bundled");
-    like $c, qr/"App\/Extra\/NoPacklist\.pm" =>/, 'no-packlist module bundled from @INC';
-    is `"$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs standalone';
-    local $ENV{PERL5LIB};
-    is `"$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs with @INC pruned';
+    {
+        my $old_p5l = $ENV{PERL5LIB};
+        local $ENV{PERL5LIB} = join(':', $xp, ($old_p5l // ()));
+        ($out, $rc) = run_cli('--lib', "$td/lib", '--fatlib', "$td/fatlib", '-o', "$td/eed_bundled", "$td/bin/eed");
+        is $rc, 0, 'unpacklisted-module build exits 0';
+        $c = file_content("$td/eed_bundled");
+        like $c, qr/"App\/Extra\/NoPacklist\.pm" =>/, 'no-packlist module bundled from @INC';
+        is `"$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs standalone';
+        {
+            local $ENV{PERL5LIB};
+            is `"$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs with @INC pruned';
+        }
+    }
 
     # -- core modules are never bundled, even when a bundled dep uses them
     #    A lib module that `use Carp` (core) must not drag Carp into the bundle.
@@ -160,8 +164,10 @@ FAT
     $c = file_content("$td/deep_bundled");
     like $c, qr/"Deep\/Pkg\.pm" =>/, 'deep module bundled (path normalised)';
     like $c, qr/"Deep\/Pkg\/Sub\.pm" =>/, 'deep submodule bundled (path normalised)';
-    local $ENV{PERL5LIB};
-    is `"$td/deep_bundled"`, "deep nested\n", 'deep-nested bundle runs standalone';
+    {
+        local $ENV{PERL5LIB};
+        is `"$td/deep_bundled"`, "deep nested\n", 'deep-nested bundle runs standalone';
+    }
 
     # -- output to stdout
     ($out, $rc) = run_cli('-o', '-', '--lib', "$td/lib", "$td/bin/myapp");
