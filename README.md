@@ -72,11 +72,13 @@ slimpack bundle       [OPTIONS] script          # minify+bundle only (--lib/--fa
   --lib DIR            project .pm sources  (default lib)
   --fatlib DIR         fatpacked core-module tree  (default fatlib; pack uses a temp one)
   --no-minify          bundle modules and boot program verbatim
-  --no-rename          minify but leave variable names untouched
-  --rewrite            additionally shorten keywords/operators (opt-in,
-                       experimental; see "The minifier" below)
-  --no-compress        embed module sources verbatim (compression with core
-                       deflate + base64 is ON by default; see "Smaller bundles")
+  --rename-vars / --no-rename-vars  rename my variables (default on)
+  --rename-subs / --no-rename-subs  rename sub/method names (default on)
+  --rewrite, --no-rewrite  additionally shorten keywords/operators (opt-in,
+                        experimental; see "The minifier" below)
+  --compress, --no-compress  deflate+base64 module sources and the boot program
+                        (default on; --no-compress embeds verbatim; see
+                        "Smaller bundles")
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
   --bundle-lib-all     include every .pm under --lib, even if not referenced
                        from the boot program (default: only statically-reachable
@@ -110,15 +112,18 @@ useful for stamping comments/POD/whitespace out of existing scripts:
 slimpack minify script.pl            # minified script to STDOUT
 slimpack --minify script.pl          # same, as a flag
 slimpack minify -o out.pl script.pl  # write to a file
-slimpack minify --no-rename script.pl
-slimpack minify --rewrite script.pl  # also shorten keywords/operators (opt-in)
+slimpack minify --no-rename-vars script.pl    # keep variable names
+slimpack minify --no-rename-subs script.pl    # keep sub/method names
+slimpack minify --rewrite script.pl           # also shorten keywords/operators (opt-in)
+slimpack bundle --no-rename-modules boot.pl   # keep package/class names as-is
+slimpack bundle --rename-exports boot.pl      # also shrink qw() import/export names (opt-in)
 ```
 
 A standalone `minify` script with the same options is installed alongside
 `slimpack`:
 
 ```sh
-minify [ -o out.pl ] [ --no-rename ] [ --rewrite ] script.pl ...
+minify [ -o out.pl ] [ --rename-vars / --no-rename-vars ] [ --rename-subs / --no-rename-subs ] [ --rewrite / --no-rewrite ] script.pl ...
 ```
 
 Each file is read, run through `App::SlimPacker::process()`, and printed; the
@@ -140,21 +145,74 @@ This is on by default; disable with `--no-inline-plugins`. Boot scripts without
 * strips comments and POD,
 * collapses blank lines and intra-line whitespace,
 * renames `my` variables to short names (`a`, `b`, ... `aa`, ...) to
-  shrink the source — skipping names used inside strings, regexes, heredocs,
-  `<...>` readlines and backticks, plus `%KEEP` names, ALL_CAPS names and
-  single-character names. `local`/`our` declarations are left untouched
-  (they may be package globals read via `$PKG::name`). Pass `rename => 0`
-  to disable renaming via the API, or `--no-rename` on the CLI; pass
-  `--no-minify` to skip the whole pass.
+  shrink the source — skipping the Perl special variables (`%ENV`, `@INC`,
+  `%SIG`, `@ARGV`, `$VERSION`, `@ISA`, `$AUTOLOAD`, ...), control-variable
+  names (`$^X`, `%^H`, `${^...}`) and single-character names. Everything else
+  is fair game, including ALL_CAPS lexicals like `my $STATE_FILE` or
+  `my $ROWS`. Interpolating
+  strings are *not* skipped: `"$name"`, `_${name}`, `<<`EOF`>>` heredocs,
+  `<...>` readlines and backticks are rewritten to match, and so are regexes
+  (`m//`, `s///`, `qr//`) — `my $query; qr/\Q$query\E/i` shrinks to
+  `qr/\Q$c\E/i` — while `\Q...\E` still interpolates, braced `${name}` stays
+  braced and delimiters pair/nest (`s{...}{...}`). A `\$name` is a literal
+  dollar and is untouched, single-quoted `m'...'` forms don't interpolate and
+  are left alone, and names inside regex *code regions* (`(?{ ... })`,
+  `s///e` replacements) are preserved so the code keeps compiling. Escaped
+  dollars (`"\$name"`) and literal-only tokens are left untouched.
+  `local`/`our` declarations are left untouched (they may be package
+  globals read via `$PKG::name`). Pass `rename_vars => 0`
+  to disable variable renaming via the API, or `--no-rename-vars` /
+  `--rename-vars` on the CLI (the legacy `--rename`/`--no-rename` spelling
+  still works); pass `--no-minify` to skip the whole pass.
+* renames sub and method names to short names too (on by default): definitions,
+  plain calls, `->method` chains, `&name`/`\&name` code-refs and qualified
+  `Pkg::name(...)` calls all shrink in step. Names Perl dispatches or reads by
+  name stay verbatim — keywords and builtins, magic methods (`new`, `DESTROY`,
+  `AUTOLOAD`, `import`, `can`, `isa`, `tie` methods, `TO_JSON`, `STORABLE_*`),
+  strings passed to `->can()` and friends, and hashed-deref keys / label and
+  `goto` targets — so runtime string dispatch (e.g. `tie $h, __PACKAGE__`) still
+  works. Methods only reached through `$obj->can('method')` plus a string stop
+  matching after the rename; pack those with `--no-rename-subs`. Pass
+  `rename_subs => 0` via the API.
 
-An additional, experimental pass (`rewrite => 1` in the API, `--rewrite` on the
-CLI, off by default) shortens code into provably equivalent forms:
+An additional pass (`rewrite => 1` in the API, `--rewrite` / `--no-rewrite` on
+the CLI, off by default) shortens code into provably equivalent forms:
 `foreach` -> `for`; `m/.../` -> `/.../` right after `=~`/`!~`; trailing `;`
 before `}`; `$x += 1;` -> `$x++;` (only mid-block, where the value is
 discarded); `$x = $x OP $y;` -> `$x OP= $y;` for `. + - * / %`; and parens
 around statement-terminal builtin calls (`print($x)` -> `print $x`). The pass
 is a single self-contained method with one call site, so it can be switched
 off or deleted wholesale if it ever misbehaves.
+
+When `bundle`ing, `--rewrite` also becomes bundle-aware: because the whole
+dependency graph ends up in one file, `our`-declared package globals are
+renamed too, consistently across every bundled module and the boot program
+(`$hits` and `$App::Keeper::hits` become the same short name everywhere).
+`$VERSION`, `$AUTOLOAD`, `@ISA`, ALL_CAPS and single-character names are never
+renamed, and a global is left alone if its name appears inside a string or as a
+`my`/`state` lexical anywhere in the bundle; short names are chosen to avoid
+every bundle lexical, string and reserved name, so an unqualified reference can
+never become ambiguous. Single-file `minify` has no bundle knowledge and still
+renames only the safe local forms.
+
+Sub/method renaming is bundle-aware the same way: `bundle` collects one shared
+`name => short` map over the whole dependency graph (via
+`collect_bundle_globals()`, third return value) so every module renames the
+same names to the same shorts; the `minify` mode renames each file
+independently. With `--rename-exports` (off by default) the export/import
+protocol is included too: the words in `use Pkg qw(...)`, `our @EXPORT_OK`,
+`can('method')` et al. shrink in step with their `sub` definitions, which is
+only safe because the bundler has seen every module and its strings in one
+`collect_bundle_globals()` call.
+
+`bundle` also renames the bundled packages' namespace components
+(`--rename-modules`, on by default): `package App::Keeper::Config` becomes
+`package bk::bl::Config`, and `use App::Keeper::Config`, qualified calls and
+interpolated globals like `"$App::Saisons::VERSION"` follow along. Only
+build-time-visible names are touched, and every package's leaf component is
+renamed the same way — the bundle is closed and its loader answers `%INC`
+requests with the same component map, so nothing resolves by its original path
+at runtime. A package that was never declared in the bundle is never renamed.
 
 Because variable renaming can silently break code, the test suite pinpoints
 every edge case. Bundlers typically run `slimpack` with `rename` disabled for
@@ -171,7 +229,7 @@ Three techniques keep `slimpack bundle` output compact:
   decompresses a module lazily exactly when it is `require`d, and `eval`s the
   boot program right after the loader. This is on by default; pass
   `--no-compress` to embed the minified sources and boot program verbatim
-  instead.
+  instead (`--compress` can always turn it back on).
 * Embedded module sources are emitted with the exported
   `App::SlimPacker::pack_string` instead of B::perlstring's always-double-quoted
   form. `pack_string` never perlstrings: it returns `'single-quoted'` literals
@@ -223,10 +281,10 @@ fatpack pack helloworld.pl > helloworld.fatpack.pl
 slimpack -o helloworld.slimpack.pl helloworld.pl
 ```
 
-| | `fatpack pack` | `slimpack` |
-| --- | --- | --- |
-| size | 294 KB | 59 KB |
-| lines | 9,929 | 27 |
+| | `fatpack pack` | `slimpack` | `slimpack --no-compress` |
+| --- | --- | --- | --- |
+| size | 110 KB | 27 KB | 55 KB |
+| lines | 3,726 | 4 | 157 |
 
 Both bundles inline the modules the program loads (the `Moo` tree:
 `Role::Tiny`, `Sub::Quote`, `Sub::Defer`, `Class::Method::Modifiers`, the
@@ -239,7 +297,11 @@ perl helloworld.slimpack.pl   # Hello, world!
 
 `fatpack` copies every module verbatim, comments and POD included; `slimpack`
 sends them through the PPI minifier and collapses the output onto a handful of
-long lines. Measured on perl 5.40.1; exact sizes vary with the module set.
+long lines. The `slimpack` column is the new default: the minified sources and
+the boot program are deflate-compressed (core `Compress::Raw::Zlib`) and
+decompressed lazily by the embedded loader — hence 4 lines and 27 KB.
+`--no-compress` trades that for readable sources at 55 KB. Measured on perl
+5.40.1 with Moo 2.005005; exact sizes vary with the module set.
 
 ## Running the tests
 

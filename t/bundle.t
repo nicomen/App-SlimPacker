@@ -29,6 +29,8 @@ sub run_cli {
     my $sub = (@args && $args[0] eq 'bundle') ? shift @args : 'bundle';
     unshift @args, ('--lib', "$td/lib")    unless grep { $_ eq '--lib' } @args;
     unshift @args, ('--fatlib', "$td/fatlib") unless grep { $_ eq '--fatlib' } @args;
+    unshift @args, '--no-rename-modules'
+        unless grep { /^--(?:no-)?rename-modules$/ } @args;
     unshift @args, $sub;
     my $cover = '';
     if ($ENV{COVER_DB}) {
@@ -117,23 +119,23 @@ QBOOT
     $c = file_content("$td/myapp_bundled");
     like $c, qr/^#!\/usr\/bin\/perl\n/, 'shebang first line';
     like $c, qr/SlimPacked::/, 'lazy @INC hook emitted';
-    like $c, qr/"App\/MyMod\.pm" =>/, 'bundled module source held in hook map';
+    like $c, qr/"App\/MyMod\.pm"=>/, 'bundled module source held in hook map';
     unlike $c, qr/\$INC\{'App\/MyMod\.pm'\}=1;/, 'no eager %INC prefill';
     unlike $c, qr/# keep me/, 'module comments minified (default)';
     unlike $c, qr/# boot comment/, 'program comments minified (default)';
     unlike $c, qr/\$who/, 'short variable renamed (strings with it would block, fixture avoids that)';
     unlike $c, qr/use lib/, 'use lib stripped from program';
-    like $c, qr/BEGIN\{my%sl=\(/, 'compact loader: single BEGIN{my%sl=(...) block';
-    like $c, qr/bless\\%sl,\$class;/, 'compact loader: bless+unshift {$class} fragment';
+    like $c, qr/BEGIN\{my%c=\(/, 'compact loader: single BEGIN{my%c=(...) block';
+    like $c, qr/bless\\%c,\$d;/, 'compact loader: bless+unshift {$d} fragment';
     unlike $c, qr/__SLPACK_ENTRIES__/, 'loader placeholder spliced away';
     like $c, qr/use Compress::Raw::Zlib \(\);/, 'compressed loader: core zlib loaded';
     like $c, qr/use MIME::Base64 qw\(decode_base64\);/, 'compressed loader: core base64 loaded';
-    my ($table) = $c =~ /BEGIN\{my%sl=\((.*?)\);my\$class=/s
+    my ($table) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
         or die "cannot locate module table in bundle";
     unlike $table, qr/\\\$/, 'module table has no escaped sigils (all single-quoted)';
-    like $table, qr/"App\/MyMod\.pm" => '[A-Za-z0-9+\/=]+'/, 'module source deflate+base64 in table (default)';
+    like $table, qr/"App\/MyMod\.pm"=>'[A-Za-z0-9+\/=]+'/, 'module source deflate+base64 in table (default)';
     unlike $table, qr/package App::MyMod;/, 'compressed source not embedded verbatim';
-    like $table, qr/"__MAIN__" => '[A-Za-z0-9+\/=]+'/, 'boot program deflate+base64 in table (default)';
+    like $table, qr/"__MAIN__"=>'[A-Za-z0-9+\/=]+'/, 'boot program deflate+base64 in table (default)';
     unlike $c, qr/print App::MyMod::greet\('cli'\),/, 'boot program text not embedded verbatim (compressed)';
     is `"$td/myapp_bundled"`, "hi cli\n", 'bundled script runs standalone';
     {
@@ -146,9 +148,9 @@ QBOOT
     is $rc, 0, '--no-compress build exits 0';
     $c = file_content("$td/myapp_plain");
     unlike $c, qr/use Compress::Raw::Zlib/, '--no-compress omits zlib loader';
-    my ($table3) = $c =~ /BEGIN\{my%sl=\((.*?)\);my\$class=/s
+    my ($table3) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
         or die "cannot locate module table in plain bundle";
-    like $table3, qr/"App\/MyMod\.pm" => 'package App::MyMod;/, 'plain: module code embedded as single-quoted literal (pack_string)';
+    like $table3, qr/"App\/MyMod\.pm"=>'package App::MyMod;/, 'plain: module code embedded as single-quoted literal (pack_string)';
     is `"$td/myapp_plain"`, "hi cli\n", 'plain bundle runs standalone';
     is `"$td/myapp_plain"`, `"$td/myapp_bundled"`, 'compressed and plain bundles behave identically';
 
@@ -173,10 +175,10 @@ DL
     like $out, qr/leaving the boot program uncompressed/, 'warns that boot program left uncompressed';
     my $dc = file_content("$td/dataapp_bundled");
     like $dc, qr/^__DATA__$/m, 'compressed build keeps __DATA__ at a line start';
-    like $dc, qr/print App::MyMod::greet\('d'\),"\\n"\.<DATA>;\n__DATA__\n/, 'boot program embedded verbatim despite --compress';
-    my ($dt) = $dc =~ /BEGIN\{my%sl=\((.*?)\);my\$class=/s
+    like $dc, qr/print App::MyMod::\w+\('d'\),"\\n"\.<DATA>;\n__DATA__\n/, 'boot program embedded verbatim despite --compress';
+    my ($dt) = $dc =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
         or die "cannot locate module table in data bundle";
-    like $dt, qr/"App\/MyMod\.pm" => '[A-Za-z0-9+\/=]+'/, 'modules still compressed when boot program is not';
+    like $dt, qr/"App\/MyMod\.pm"=>'[A-Za-z0-9+\/=]+'/, 'modules still compressed when boot program is not';
     unlike $dt, qr/__MAIN__/, 'no __MAIN__ entry when boot program left raw';
     is `"$td/dataapp_bundled"`, "hi d\ndata line\n", 'data-section bundle runs (module + <DATA>)';
     is `"$td/dataapp_bundled"`, `perl -I"$td/lib" "$td/bin/dataapp"`, 'data-section bundle matches running the raw script';
@@ -187,9 +189,9 @@ DL
     ($out, $rc) = run_cli('-o', "$td/quback_plain", '--no-compress', '--lib', "$td/lib", "$td/bin/quback");
     is $rc, 0, 'quback --no-compress build exits 0';
     $c = file_content("$td/quback_plain");
-    like $c, qr/"App\/QuOt\.pm" => q\^/, 'quote-rich module embedded via q<delim> literal';
-    like $c, qr/"App\/Back\.pm" => '/, 'backslash module embedded as escaped single-quote (no perlstring)';
-    my ($table2) = $c =~ /BEGIN\{my%sl=\((.*?)\);my\$class=/s
+    like $c, qr/"App\/QuOt\.pm"=>q\^/, 'quote-rich module embedded via q<delim> literal';
+    like $c, qr/"App\/Back\.pm"=>'/, 'backslash module embedded as escaped single-quote (no perlstring)';
+    my ($table2) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
         or die "cannot locate module table in quback bundle";
     unlike $table2, qr/\\\$/ , 'quback table has no perlstring sigil escapes';
     is `"$td/quback_plain"`, "he said 'hi'\na\\b\n", 'q-delim and fallback modules run standalone';
@@ -203,9 +205,9 @@ DL
     ($out, $rc) = run_cli('-o', "$td/quback_bundled", '--lib', "$td/lib", "$td/bin/quback");
     is $rc, 0, 'quback build exits 0';
     $c = file_content("$td/quback_bundled");
-    my ($tableq) = $c =~ /BEGIN\{my%sl=\((.*?)\);my\$class=/s
+    my ($tableq) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
         or die "cannot locate module table in quback bundle";
-    like $tableq, qr/"App\/QuOt\.pm" => '[A-Za-z0-9+\/=]+'/, 'quote-rich module deflate+base64 compressed';
+    like $tableq, qr/"App\/QuOt\.pm"=>'[A-Za-z0-9+\/=]+'/, 'quote-rich module deflate+base64 compressed';
     is `"$td/quback_bundled"`, "he said 'hi'\na\\b\n", 'compressed backslash/quotes round-trip byte-identically';
     is `"$td/quback_bundled"`, `"$td/quback_plain"`, 'compressed and plain quback behave identically';
 
@@ -222,7 +224,7 @@ DL
         ($out, $rc) = run_cli('--lib', "$td/lib", '--fatlib', "$td/fatlib", '-o', "$td/eed_bundled", "$td/bin/eed");
         is $rc, 0, 'unpacklisted-module build exits 0';
         $c = file_content("$td/eed_bundled");
-        like $c, qr/"App\/Extra\/NoPacklist\.pm" =>/, 'no-packlist module bundled from @INC';
+        like $c, qr/"App\/Extra\/NoPacklist\.pm"=>/, 'no-packlist module bundled from @INC';
         is `"$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs standalone';
         {
             local $ENV{PERL5LIB};
@@ -239,9 +241,9 @@ DL
     ($out, $rc) = run_cli('--lib', "$td/lib", '--fatlib', "$td/fatlib", '-o', "$td/cd_bundled", "$td/bin/coredep");
     is $rc, 0, 'core-dep build exits 0';
     $c = file_content("$td/cd_bundled");
-    like $c, qr/"App\/CoreDep\.pm" =>/, 'non-core dep module bundled';
-    unlike $c, qr/"Carp\.pm" =>/, 'core module (Carp) NOT bundled';
-    unlike $c, qr/"Config\.pm" =>/, 'core module (Config) NOT bundled';
+    like $c, qr/"App\/CoreDep\.pm"=>/, 'non-core dep module bundled';
+    unlike $c, qr/"Carp\.pm"=>/, 'core module (Carp) NOT bundled';
+    unlike $c, qr/"Config\.pm"=>/, 'core module (Config) NOT bundled';
     is `"$td/cd_bundled"`, "ok\n", 'core-dep bundle runs standalone';
 
     # -- deeply-nested unpacklisted module: exercises _mod_to_path and is_core
@@ -259,8 +261,8 @@ DL
     is $rc, 0, 'deep-nested build exits 0';
     diag $out if $rc;
     $c = file_content("$td/deep_bundled");
-    like $c, qr/"Deep\/Pkg\.pm" =>/, 'deep module bundled (path normalised)';
-    like $c, qr/"Deep\/Pkg\/Sub\.pm" =>/, 'deep submodule bundled (path normalised)';
+    like $c, qr/"Deep\/Pkg\.pm"=>/, 'deep module bundled (path normalised)';
+    like $c, qr/"Deep\/Pkg\/Sub\.pm"=>/, 'deep submodule bundled (path normalised)';
     {
         local $ENV{PERL5LIB};
         is `"$td/deep_bundled"`, "deep nested\n", 'deep-nested bundle runs standalone';
@@ -332,7 +334,7 @@ is `"$td/lab_bundled"`, "App::Lab::Adapter::A,App::Lab::Adapter::B\n", 'inlined 
     ($out, $rc) = run_cli('-o', "$td/strict", '-M', 'strict', '--no-compress', '--lib', "$td/lib", "$td/bin/myapp");
     is $rc, 0, '-M build exits 0';
     is `"$td/strict"`, "hi cli\n", '-M script runs';
-    like file_content("$td/strict"), qr/use strict;\s*use App::MyMod;\s*print App::MyMod::greet\('cli'\),\s*/, '-M line prepended before boot script';
+    like file_content("$td/strict"), qr/use strict;\s*use App::MyMod;\s*print App::MyMod::\w+\('cli'\),"\\n";/, '-M line prepended before boot script (minified)';
 
     # -- -M list + -e program
     ($out, $rc) = run_cli('-o', "$td/ul", '--no-compress', '-M', 'List::Util=sum', '-e', 'print sum(1..100)');
@@ -448,8 +450,187 @@ is `"$td/ul"`, '5050', '-M List::Util=sum -e program runs';
         like $out, qr/unresolved dependencies/, 'warns about unresolved deps';
         like $out, qr/NonExistent::Module/,      'names the unresolved module';
     }
+
+    # -- module renaming (--rename-modules, the default) and --rename-exports
+    {
+        my $tdm = tempdir(CLEANUP => 1);
+        mkpath("$tdm/lib/App/Pack");
+        mkpath("$tdm/bin");
+        mkpath("$tdm/fatlib");
+        write_fixture("$tdm/lib/App/Pack/Thing.pm", <<'THING');
+package App::Pack::Thing;
+use strict; use warnings;
+sub new { my $class = shift; bless {}, $class }
+sub greet { my ($self, $who) = @_; return "hi " . $who }
+sub me { return "App::Pack::Thing" }
+1;
+THING
+        # A mini exporter written without Exporter (which would only bloat the
+        # bundle): can('name') + typeglob install is exactly the seam
+        # --rename-exports watches.
+        write_fixture("$tdm/lib/App/Pack/Chair.pm", <<'CHAIR');
+package App::Pack::Chair;
+use strict; use warnings;
+our @EXPORT_OK = qw(squeak);
+sub import {
+    my $class = shift;
+    no strict 'refs';
+    for my $name (@_) {
+        my $code = $class->can($name);
+        *{caller() . '::' . $name} = $code if $code;
+    }
+}
+sub new { my $class = shift; bless {}, $class }
+sub squeak { return 42 }
+sub via_can { my $o = shift; return $o->can('squeak') ? $o->squeak : 'none' }
+1;
+CHAIR
+        write_fixture("$tdm/bin/packer", <<'PBOOT');
+#!/usr/bin/perl
+use lib 'lib';
+require "App/Pack/Thing.pm";
+use App::Pack::Thing;
+use App::Pack::Chair qw(squeak);
+my $t = App::Pack::Thing->new;
+my $c = App::Pack::Chair->new;
+print $t->greet('c'), "\n";
+print squeak(), " ", $c->via_can, "\n";
+PBOOT
+
+        # Default rename-modules on: loader keys and sources agree with the
+        # renamed `package`/`use`, INCLUDING each package's leaf component,
+        # and a string-form `require` still resolves.
+        ($out, $rc) = run_cli('--rename-modules', '--no-rename-subs',
+            '--no-rename-vars', '-o', "$tdm/pkrm", '--no-compress',
+            '--lib', "$tdm/lib", '--fatlib', "$tdm/fatlib", "$tdm/bin/packer");
+        is $rc, 0, 'rename-modules build exits 0';
+        $c = file_content("$tdm/pkrm");
+        unlike $c, qr/"App\/Pack\/Thing\.pm"=>/, 'loader key no longer the original path';
+        like $c, qr/"\w+(?:\/\w+)+\.pm"=>/,      'loader key rewritten to short components (leaf renamed too)';
+        like $c, qr/package \w+(?:::\w+)+;/,      'package declaration renamed, leaf renamed too';
+        like $c, qr/use \w+(?:::\w+)+ qw/,        'use statement renamed in step';
+        like $c, qr/require "\w+(?:\/\w+)+\.pm";/, 'string-form require path rewritten';
+        unlike $c, qr/App::Pack::(?:Thing|Chair)/, 'no original package name left';
+        is `"$tdm/pkrm"`, "hi c\n42 42\n", 'rename-modules bundle runs standalone';
+
+        # A single-component package (no ::) keeps its name.
+        write_fixture("$tdm/lib/Std.pm", <<'STD');
+package Std;
+use strict; use warnings;
+#  $td/bin/stds is a single-component main that only calls Std::ans().
+my $fat_long_name = 1;
+sub ans { return $fat_long_name + 41 }
+1;
+STD
+        write_fixture("$tdm/bin/stds", <<'SBOOT');
+#!/usr/bin/perl
+use lib 'lib';
+require "Std.pm";
+use Std;
+print "build " . Std::ans() . "\n";
+SBOOT
+        ($out, $rc) = run_cli('--rename-modules', '-o', "$tdm/pkstd",
+            '--no-compress', '--lib', "$tdm/lib", '--fatlib', "$tdm/fatlib", "$tdm/bin/stds");
+        is $rc, 0, 'standalone-main build exits 0';
+        $c = file_content("$tdm/pkstd");
+        like $c, qr/"Std\.pm"=>/,        'single-component loader key kept';
+        like $c, qr/package Std;/,        'single-component package kept';
+        like $c, qr/require "Std\.pm";/,  'Std.pm string require kept';
+        is `"$tdm/pkstd"`, "build 42\n",   'standalone-main bundle runs';
+
+        # --no-rename-modules keeps the original names (default alone does not
+        # break existing bundles).
+        ($out, $rc) = run_cli('--no-rename-modules', '-o', "$tdm/pknrm",
+            '--no-compress', '--lib', "$tdm/lib", '--fatlib', "$tdm/fatlib", "$tdm/bin/packer");
+        is $rc, 0, 'no-rename-modules build exits 0';
+        $c = file_content("$tdm/pknrm");
+        like $c, qr/"App\/Pack\/Thing\.pm"=>/,   'loader key kept verbatim';
+        like $c, qr/package App::Pack::Thing;/,   'package declaration kept';
+        is `"$tdm/pknrm"`, "hi c\n42 42\n", 'no-rename-modules bundle runs';
+
+        # --rename-exports: sub names that only pass through the export/import
+        # protocol (no display strings) are shortened in step across modules.
+        ($out, $rc) = run_cli('--rename-modules', '--rename-exports',
+            '--no-rename-vars', '-o', "$tdm/pkex", '--no-compress',
+            '--lib', "$tdm/lib", '--fatlib', "$tdm/fatlib", "$tdm/bin/packer");
+        is $rc, 0, 'rename-exports build exits 0';
+        $c = file_content("$tdm/pkex");
+        like $c, qr/\@EXPORT_OK=qw\(\w+\)/,   'export list entry renamed';
+        unlike $c, qr/qw\(squeak\)/,         'squeak no longer verbatim in qw lists';
+        unlike $c, qr/sub squeak\{/,         'squeak sub renamed';
+        is `"$tdm/pkex"`, "hi c\n42 42\n", 'rename-exports bundle runs standalone';
+
+        # --rename-exports OFF freezes names that would round-trip through a
+        # can()/import() string (the historical behavior).
+        ($out, $rc) = run_cli('--rename-modules', '--no-rename-exports',
+            '--no-rename-vars', '-o', "$tdm/pknoex", '--no-compress',
+            '--lib', "$tdm/lib", '--fatlib', "$tdm/fatlib", "$tdm/bin/packer");
+        is $rc, 0, 'no-rename-exports build exits 0';
+        $c = file_content("$tdm/pknoex");
+        like $c, qr/qw\(squeak\)/,      'squeak frozen in qw lists without rename-exports';
+        like $c, qr/sub squeak\{/,      'squeak sub kept when rename-exports off';
+        is `"$tdm/pknoex"`, "hi c\n42 42\n", 'no-rename-exports bundle runs standalone';
+    }
 }
 
 # second tempdir for error-path tests that mess with permissions
+
+# ── real-world bundle: a small Moo program, with and without module renaming.
+#    Moo installs subs through globs, builds code from strings (Sub::Quote)
+#    and looks classes up by name, so it exercises every rename pass.  The
+#    fatlib is copied from the installed Moo, so the test follows whatever
+#    Moo version is around and is skipped without it.
+SKIP: {
+    skip 'Moo not installed', 6 unless eval { require Moo; 1 };
+    require Module::CoreList;
+    my $tdm = tempdir(CLEANUP => 1);
+    mkpath("$tdm/lib");
+    write_fixture("$tdm/hello.pl", <<'EOF');
+package MyGreeter;
+use Moo;
+
+has name => (is => 'ro', default => sub { 'world' });
+
+sub greet {
+    my $self = shift;
+    return "Hello, " . $self->name . "!\n";
+}
+
+package main;
+print MyGreeter->new->greet;
+# report every module loaded from outside the bundle
+END { print "INC $_ $INC{$_}\n" for grep { defined $INC{$_} && !ref $INC{$_} && $INC{$_} !~ m{^(?:/loader/|\(eval )} } sort keys %INC }
+EOF
+    my $is_core = sub {
+        (my $mod = shift) =~ s{/}{::}g;
+        $mod =~ s/\.p[ml]\z//;
+        return Module::CoreList::is_core($mod, undef, $]);
+    };
+
+    # copy exactly the non-core modules the program loads into the fatlib
+    my @loaded = map { /^INC (\S+) (\S+)$/ ? [$1, $2] : () }
+        `'$^X' '$tdm/hello.pl'`;
+    for my $m (grep { !$is_core->($_->[0]) } @loaded) {
+        my ($rel, $from) = @$m;
+        (my $dir = "$tdm/fatlib/$rel") =~ s{/[^/]+\z}{};
+        mkpath($dir);
+        write_fixture("$tdm/fatlib/$rel", file_content($from));
+    }
+
+    for my $rename ('--rename-modules', '--no-rename-modules') {
+        my ($out, $rc) = run_cli($rename, '-o', "$tdm/hello-packed",
+            '--lib', "$tdm/lib", '--fatlib', "$tdm/fatlib", "$tdm/hello.pl");
+        is $rc, 0, "Moo bundle builds ($rename)" or diag $out;
+        # run without PERL5LIB, so only the bundle and core perl can be found
+        local $ENV{PERL5LIB};
+        local $ENV{PERL5OPT};
+        my @run = `'$^X' '$tdm/hello-packed' 2>&1`;
+        is $run[0], "Hello, world!\n", "Moo bundle runs ($rename)"
+            or diag @run;
+        my @outside = grep { !$is_core->($_) }
+            map { /^INC (\S+) / ? $1 : () } @run;
+        is_deeply \@outside, [], "Moo bundle loads nothing from outside ($rename)";
+    }
+}
 
 done_testing;
