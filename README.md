@@ -233,7 +233,8 @@ Three techniques keep `slimpack bundle` output compact:
   `App::SlimPacker::pack_string`: `'single-quoted'` or `q<delim>` literals
   (whichever is cheaper) that leave `$ @ % "` raw, where `B::perlstring` would
   escape every `$`, `"` and `\`. The `q` delimiter is the rarest character in
-  the text among `^ ~ | ? , ; ! # & - + * / % :` (`=`, `<`, `>` are excluded:
+  the text among `^ ~ | ? , ! # & - + * / % :` (`;`, `=`, `<`, `>` are
+  excluded: `q;...;` is a syntax error before perl 5.18, and
   `=>`, `>=`, `<<` would break the literal).
 * The loader is a single-quoted heredoc template, so its own sigils are never
   escaped; the module table is spliced in at a `__SLPACK_ENTRIES__`

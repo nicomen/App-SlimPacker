@@ -91,7 +91,9 @@ sub _quoted_values {
 # are excluded because Perl closes them with the *partner* (q<...> closes on >,
 # never on <).  All remaining candidates are validated safe with delimiter
 # escaping against an adversarial corpus; see pack_string() for the cost rules.
-my @_QDELIM = ('^', '~', '|', '?', ',', ';', '!', '#', '&', '-', '+', '*', '/', '%', ':');
+# q-literal delimiter candidates.  `;` is excluded: q;...; is a syntax error
+# on perl <= 5.16 (allowed from 5.18), and bundles should run on old perls.
+my @_QDELIM = ('^', '~', '|', '?', ',', '!', '#', '&', '-', '+', '*', '/', '%', ':');
 
 # pack_string LITERAL  — shortest exact Perl string literal for arbitrary bytes.
 # B::perlstring always emits double quotes and escapes every sigil ("\$x"),
@@ -213,7 +215,7 @@ occurrences, since both C<'> and C<\> must be escaped;
 
 =item *
 
-a C<q<delim>> literal -- delimiter chosen from C<^ ~ | ? , ; ! # & - + * / % :>,
+a C<q<delim>> literal -- delimiter chosen from C<^ ~ | ? , ! # & - + * / % :>,
 the candidate occurring fewest times in the content.  Cost 3 + backslash
 occurrences + delimiter occurrences, since backslashes and the delimiter
 character must be escaped.  C<=> is excluded (a C<q=...=> literal breaks when

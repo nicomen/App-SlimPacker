@@ -13,6 +13,8 @@ Revision history for App-SlimPacker
       /usr/bin/perl (e.g. FreeBSD). --shebang LINE overrides it.
     - Fix: the test suite ran bundles through their shebang and failed on
       machines without /usr/bin/perl; it now uses the perl running the tests.
+    - Fix: embedded sources could use `;` as a q-literal delimiter, which is
+      a syntax error on perl 5.16 and older.
 
 0.05  2026-10-19
     - Minifier moved to its own module, App::SlimPacker::Minify.

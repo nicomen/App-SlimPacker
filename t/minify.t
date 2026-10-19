@@ -267,6 +267,11 @@ print "$_";};
     unlike $heavy_lit, qr/\\'/, 'quotes stay unescaped inside q<delim>';
     is eval $heavy_lit, $heavy, 'quote-heavy source round-trips exactly';
 
+    # `;` must never be picked as a q delimiter: q;...; is a syntax error on
+    # perl <= 5.16, and bundles should run there
+    my $no_semi = q{'^~|?,!#&-+*/%:'};    # every candidate present, no `;`
+    unlike pack_string($no_semi), qr/^q;/, 'q; never chosen as delimiter';
+
     # binary-ish / multiline / backslash runs
     rt("multi\nline\ttab");
     rt('trailing\\');
