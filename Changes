@@ -1,5 +1,8 @@
 Revision history for App-SlimPacker
 
+0.07  2026-10-19
+    - Fix: perl -c on a packed script no longer runs the program.
+
 0.06  2026-10-19
     - New: compressed sources are stored as escaped binary, about 25% smaller.
       Use --no-binary for a plain-text (base64) bundle that survives diff,
