@@ -6,13 +6,14 @@ Fatpack-style bundler with PPI-based minification for standalone Perl scripts.
 self-contained, minified `#!/usr/bin/perl` script. By default it runs the whole
 `fatpack` pipeline internally (via `App::FatPacker`'s methods):
 
-1. **trace** the boot script to discover which modules it loads,
+1. **trace** the boot script (compile it, without running it) to discover
+   which modules it loads,
 2. **drop** core modules with a `Module::CoreList` filter,
 3. **resolve** the surviving modules' `.packlist` files,
 4. **copy** their sources into a temporary `fatlib/`,
 5. **minify** each reachable `.pm` from `lib/` plus every `.pm` from `fatlib/`
-   with `App::SlimPacker::process()`, and emit the final script — shebang,
-   `%INC` preamble, minified modules, boot script.
+   with `App::SlimPacker::Minify`, and emit the final script — shebang,
+   module loader, minified modules, boot script.
 
 Each step is also available as its own subcommand (see Usage). It is
 project-agnostic: no search paths or class layouts are baked in.
@@ -21,10 +22,14 @@ project-agnostic: no search paths or class layouts are baked in.
 
 | File | Purpose |
 | --- | --- |
-| `lib/App/SlimPacker.pm` | The minifier (`process`, `minify_file`, `name_gen`, `needs_space`) and bundling helpers |
+| `lib/App/SlimPacker.pm` | Bundling helpers (`pack_string`, `inline_plugins`, `perl_switches`) |
+| `lib/App/SlimPacker/Minify.pm` | The minifier (`process`, `minify_file`, `collect_bundle_globals`, ...) |
 | `bin/slimpack` | CLI bundler that assembles the final script |
 | `bin/minify` | Standalone minify-only front-end (same minification pass, no bundling) |
 | `t/minify.t` | Tests for the minifier (whitespace rules, variable renaming) |
+| `t/minify-module.t` | Tests for the `App::SlimPacker::Minify` API |
+| `t/rewrite.t` | Tests for the `--rewrite` pass and bundle-wide renaming |
+| `t/syntax.t` | Compiles every module and script |
 | `t/deps.t` | Tests for dependency finding (`module_deps`, plugin inlining, `perl_switches`) |
 | `t/bundle.t` | End-to-end tests for the `bundle` subcommand |
 | `t/minify-cli.t` | Tests for minify-only mode (`slimpack minify`, `--minify`, `bin/minify`) |
@@ -70,10 +75,14 @@ slimpack bundle       [OPTIONS] script          # minify+bundle only (--lib/--fa
   -o, --output FILE    write the bundled script to FILE and chmod +x
                        (default a.out; use '-' for stdout)
   --lib DIR            project .pm sources  (default lib)
-  --fatlib DIR         fatpacked core-module tree  (default fatlib; pack uses a temp one)
+  --fatlib DIR         fatpacked module tree  (default fatlib; pack uses a temp one)
   --no-minify          bundle modules and boot program verbatim
   --rename-vars / --no-rename-vars  rename my variables (default on)
   --rename-subs / --no-rename-subs  rename sub/method names (default on)
+  --rename-modules / --no-rename-modules  rename bundled package names
+                        (default on)
+  --rename-exports / --no-rename-exports  also rename names in import/export
+                        lists and can() strings (default on)
   --rewrite, --no-rewrite  additionally shorten keywords/operators (opt-in,
                         experimental; see "The minifier" below)
   --compress, --no-compress  deflate+base64 module sources and the boot program
@@ -83,6 +92,9 @@ slimpack bundle       [OPTIONS] script          # minify+bundle only (--lib/--fa
   --bundle-lib-all     include every .pm under --lib, even if not referenced
                        from the boot program (default: only statically-reachable
                        lib modules are bundled; fatlib is always fully included)
+  --include MODULE     also bundle MODULE and what it loads (repeatable;
+                       * and ? are wildcards)
+  --exclude MODULE     never bundle MODULE (repeatable; * and ? are wildcards)
 ```
 
 Module discovery resolves the static dependency tree from `--lib` and fully
@@ -90,6 +102,11 @@ includes what `pack` collected into `fatlib`, so modules referenced by `-M` or
 by `use base`/`use parent` are only bundled if their `.pm` files are in those
 trees; like perl, counterparts already present on the target system work either
 way. Pass `--bundle-lib-all` to include every `.pm` under `--lib` regardless.
+
+Modules loaded in ways slimpack can't see, such as a plugin picked at runtime,
+can be added with `--include`. Optional parts of a dependency the program never
+uses can be left out with `--exclude`. Moo's Moose support is left out without
+it: `Moo::HandleMoose` is only bundled when Moose is in the bundle anyway.
 
 Examples:
 
@@ -126,7 +143,7 @@ A standalone `minify` script with the same options is installed alongside
 minify [ -o out.pl ] [ --rename-vars / --no-rename-vars ] [ --rename-subs / --no-rename-subs ] [ --rewrite / --no-rewrite ] script.pl ...
 ```
 
-Each file is read, run through `App::SlimPacker::process()`, and printed; the
+Each file is read, minified and printed; the
 `#!` shebang line is preserved so the output stays runnable. `-o` needs exactly
 one input file; otherwise results go to STDOUT.
 
@@ -140,7 +157,7 @@ This is on by default; disable with `--no-inline-plugins`. Boot scripts without
 
 ## The minifier
 
-`App::SlimPacker::process` does PPI-based minification:
+`App::SlimPacker::Minify::process` does PPI-based minification:
 
 * strips comments and POD,
 * collapses blank lines and intra-line whitespace,
@@ -214,10 +231,6 @@ renamed the same way — the bundle is closed and its loader answers `%INC`
 requests with the same component map, so nothing resolves by its original path
 at runtime. A package that was never declared in the bundle is never renamed.
 
-Because variable renaming can silently break code, the test suite pinpoints
-every edge case. Bundlers typically run `slimpack` with `rename` disabled for
-`fatlib/` (core modules must not be touched) and enabled for `lib/`.
-
 ## Smaller bundles
 
 Three techniques keep `slimpack bundle` output compact:
@@ -283,8 +296,8 @@ slimpack -o helloworld.slimpack.pl helloworld.pl
 
 | | `fatpack pack` | `slimpack` | `slimpack --no-compress` |
 | --- | --- | --- | --- |
-| size | 110 KB | 27 KB | 55 KB |
-| lines | 3,726 | 4 | 157 |
+| size | 110 KB | 32 KB | 55 KB |
+| lines | 3,726 | 4 | 225 |
 
 Both bundles inline the modules the program loads (the `Moo` tree:
 `Role::Tiny`, `Sub::Quote`, `Sub::Defer`, `Class::Method::Modifiers`, the
@@ -299,7 +312,7 @@ perl helloworld.slimpack.pl   # Hello, world!
 sends them through the PPI minifier and collapses the output onto a handful of
 long lines. The `slimpack` column is the new default: the minified sources and
 the boot program are deflate-compressed (core `Compress::Raw::Zlib`) and
-decompressed lazily by the embedded loader — hence 4 lines and 27 KB.
+decompressed lazily by the embedded loader — hence 4 lines and 32 KB.
 `--no-compress` trades that for readable sources at 55 KB. Measured on perl
 5.40.1 with Moo 2.005005; exact sizes vary with the module set.
 

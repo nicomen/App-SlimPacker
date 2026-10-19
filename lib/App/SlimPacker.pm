@@ -178,8 +178,9 @@ install.  It minifies what it packs: comments, POD
 and whitespace are removed, variables, subs and package names are shortened
 consistently across the whole bundle, and the result is compressed.
 
-It finds the modules by running the script to see what it loads, leaves out core modules, and copies the rest from their
-installed locations.  Modules found with L<Module::Pluggable> are listed in
+It finds the modules by compiling the script to see what it loads, and by
+following the C<use> and C<require> statements in what it finds.  It leaves
+out core modules and copies the rest from their installed locations.  Modules found with L<Module::Pluggable> are listed in
 the bundle directly, since there is no directory to scan at runtime.
 
 Most users want the L<slimpack> command.  This module holds the helpers it is
