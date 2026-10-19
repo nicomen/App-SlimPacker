@@ -1,6 +1,6 @@
 Revision history for App-SlimPacker
 
-0.06  2026-10-19
+0.05  2026-10-19
     - Minifier moved to its own module, App::SlimPacker::Minify.
     - New: rename sub and method names across the whole bundle
       (--rename-subs, on by default). Names Perl looks up by string

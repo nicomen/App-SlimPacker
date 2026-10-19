@@ -7,7 +7,7 @@ use App::SlimPacker::Minify qw(
     rename_module_name rename_module_path
 );
 use Exporter 'import';
-our $VERSION = '0.06';
+our $VERSION = '0.05';
 our @EXPORT_OK = qw(
     process process_deps minify_file name_gen needs_space
     pack_string perl_switches plugin_search_paths inline_plugins
@@ -160,7 +160,7 @@ App::SlimPacker - fatpack-style bundling helpers with PPI-based minification for
 
 =head1 VERSION
 
-Version 0.06
+Version 0.05
 
 =head1 SYNOPSIS
 
