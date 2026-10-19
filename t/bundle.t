@@ -25,8 +25,8 @@ my ($td, $td2);
 sub run_cli {
     my @args = @_;
     # bundle.t exercises the bundler directly; use the explicit 'bundle' step
-    # (the default 'pack' subcommand runs the full fatpack pipeline instead).
-    my $sub = (@args && $args[0] eq 'bundle') ? shift @args : 'bundle';
+    # unless 'pack' (the full fatpack pipeline) is asked for.
+    my $sub = (@args && $args[0] =~ /^(?:bundle|pack)$/) ? shift @args : 'bundle';
     unshift @args, ('--lib', "$td/lib")    unless grep { $_ eq '--lib' } @args;
     unshift @args, ('--fatlib', "$td/fatlib") unless grep { $_ eq '--fatlib' } @args;
     unshift @args, '--no-rename-modules'
@@ -581,7 +581,7 @@ SBOOT
 #    fatlib is copied from the installed Moo, so the test follows whatever
 #    Moo version is around and is skipped without it.
 SKIP: {
-    skip 'Moo not installed', 6 unless eval { require Moo; 1 };
+    skip 'Moo not installed', 10 unless eval { require Moo; 1 };
     require Module::CoreList;
     my $tdm = tempdir(CLEANUP => 1);
     mkpath("$tdm/lib");
@@ -631,6 +631,54 @@ EOF
             map { /^INC (\S+) / ? $1 : () } @run;
         is_deeply \@outside, [], "Moo bundle loads nothing from outside ($rename)";
     }
+
+    # the full pipeline leaves Moose out: Moo only loads it when Moose is used
+    my ($out, $rc) = run_cli('pack', '--no-compress', '-o', "$tdm/hello-pack",
+        '--lib', "$tdm/lib", "$tdm/hello.pl");
+    is $rc, 0, 'Moo pack builds' or diag $out;
+    my $c = file_content("$tdm/hello-pack");
+    like $c, qr/"Moo\/sification\.pm"=>/, 'Moo pack bundles Moo';
+    unlike $c, qr/"(?:Moo\/HandleMoose|Moose|Class\/MOP)\.pm"=>/,
+        'Moo pack leaves out Moo::HandleMoose and Moose';
+    local $ENV{PERL5LIB};
+    local $ENV{PERL5OPT};
+    my @run = `'$^X' '$tdm/hello-pack' 2>&1`;
+    is $run[0], "Hello, world!\n", 'Moo pack runs' or diag @run;
+}
+
+# ── gated, included and excluded modules.  Moo::HandleMoose is only bundled
+#    when Moose is in the bundle anyway; fake modules stand in for both.
+{
+    my $tdg = tempdir(CLEANUP => 1);
+    mkpath(["$tdg/lib/Moo", "$tdg/lib/Extra"]);
+    write_fixture("$tdg/lib/Lazy.pm",
+        "package Lazy;\nsub meta { require Moo::HandleMoose; }\n1;\n");
+    write_fixture("$tdg/lib/Moo/HandleMoose.pm",
+        "package Moo::HandleMoose;\nuse Moose ();\n1;\n");
+    write_fixture("$tdg/lib/Moose.pm", "package Moose;\n1;\n");
+    write_fixture("$tdg/lib/Extra/$_.pm", "package Extra::$_;\n1;\n")
+        for qw(One Two);
+    write_fixture("$tdg/lazy.pl", "use Lazy;\nprint qq{ok\\n};\n");
+    write_fixture("$tdg/moose.pl", "use Lazy;\nuse Moose ();\nprint qq{ok\\n};\n");
+    my $bundled = sub {
+        my ($script, @opts) = @_;
+        my ($out, $rc) = run_cli('--no-compress', @opts, '-o', "$tdg/packed",
+            '--lib', "$tdg/lib", '--fatlib', "$tdg/fatlib", "$tdg/$script");
+        is $rc, 0, "bundle $script @opts" or diag $out;
+        my $c = file_content("$tdg/packed");
+        return join ' ', sort map { (my $m = $_) =~ s{/}{::}g; $m } $c =~ /"([\w\/]+)\.pm"=>/g;
+    };
+    is $bundled->('lazy.pl'), 'Lazy', 'gated module left out without its gate';
+    is $bundled->('moose.pl'), 'Lazy Moo::HandleMoose Moose',
+        'gated module bundled when its gate is';
+    is $bundled->('lazy.pl', '--include', 'Moo::HandleMoose'),
+        'Lazy Moo::HandleMoose Moose', '--include overrides the gate';
+    is $bundled->('lazy.pl', '--include', 'Extra::*'), 'Extra::One Extra::Two Lazy',
+        '--include with a wildcard';
+    is $bundled->('moose.pl', '--exclude', 'Moose'), 'Lazy',
+        '--exclude drops the module and what is gated on it';
+    is $bundled->('moose.pl', '--exclude', 'Moo*'), 'Lazy',
+        '--exclude with a wildcard';
 }
 
 done_testing;

@@ -14,7 +14,7 @@ use lib "$FindBin::Bin/../lib";
 # By default ('pack') drives the whole fatpack pipeline internally by calling
 # App::FatPacker's methods (no shelling out to the fatpack binary):
 #
-#   1. trace       — run the boot script, record every module it loads
+#   1. trace       — compile the boot script, record every module it loads
 #   2. core filter — drop core modules via Module::CoreList
 #   3. packlists   — map the surviving modules to their .packlist files
 #   4. tree        — copy module sources into a (temporary) fatlib/
@@ -43,6 +43,90 @@ sub _load_slimpacker {
 
 my (%resolved, %copying, %SLIMIFIED, %SLIMIFIED_DEPS, %RTEXT);
 
+# Lazy dependencies that are only needed when another module is in the
+# bundle: module => gate.  Moo::sification loads Moo::HandleMoose, and with it
+# all of Moose, only once Moose itself has been loaded.
+my %GATED = ('Moo::HandleMoose' => 'Moose');
+# Gated modules met by a dependency walk, held back until their gate is
+# bundled (%DEFERRED), and the ones let through since (%RELEASED).
+my (%DEFERRED, %RELEASED);
+
+# Module name for a module path: Foo/Bar.pm -> Foo::Bar.
+sub _path_to_mod {
+    (my $mod = shift) =~ s{/}{::}g;
+    $mod =~ s{\.pm$}{};
+    return $mod;
+}
+
+# Whether $mod matches one of the --include/--exclude patterns: module names
+# with * and ? as wildcards.
+sub _matches {
+    my ($mod, $patterns) = @_;
+    for my $p (@{ $patterns || [] }) {
+        (my $re = quotemeta $p) =~ s/\\\*/.*/g;
+        $re =~ s/\\\?/./g;
+        return 1 if $mod =~ /\A$re\z/;
+    }
+    return 0;
+}
+
+# Whether a dependency walk should leave $mod out: excluded modules always,
+# gated ones until _release_gated finds their gate in the bundle.
+sub _held_back {
+    my ($mod) = @_;
+    return 1 if _matches($mod, $O{exclude});
+    return 0 if !$GATED{$mod} || $RELEASED{$mod} || _matches($mod, $O{include});
+    $DEFERRED{$mod} = 1;
+    return 1;
+}
+
+# Walk the held-back modules whose gate is bundled, until none is left.
+sub _release_gated {
+    my ($bundled, $walk) = @_;
+    while (my @ready = grep { $bundled->($GATED{$_}) } sort keys %DEFERRED) {
+        delete @DEFERRED{@ready};
+        @RELEASED{@ready} = (1) x @ready;
+        $walk->($_) for @ready;
+    }
+}
+
+# Whether the final bundle should drop $mod: it is excluded, or gated on a
+# module that is not in the bundle (%$in holds the bundled module names).
+sub _dropped {
+    my ($mod, $in) = @_;
+    return 1 if _matches($mod, $O{exclude});
+    my $gate = $GATED{$mod};
+    return $gate && !$in->{$gate} && !_matches($mod, $O{include});
+}
+
+# Module names for the --include patterns.  A pattern with wildcards is
+# matched against the modules installed under @dirs.
+sub _included_modules {
+    my (@dirs) = @_;
+    my %mods;
+    for my $p (@{ $O{include} || [] }) {
+        if ($p !~ /[*?]/) {
+            $mods{$p} = 1;
+            next;
+        }
+        # only scan the namespace in front of the first wildcard
+        (my $base = $p) =~ s/[*?].*//s;
+        $base =~ s/[^:]*\z//;
+        $base =~ s/::\z//;
+        $base =~ s{::}{/}g;
+        for my $root (grep { !ref && -d } @dirs) {
+            my $top = length $base ? "$root/$base" : $root;
+            next unless -d $top;
+            File::Find::find({ no_chdir => 1, wanted => sub {
+                return unless /\.pm\z/;
+                my $mod = _path_to_mod(substr $File::Find::name, length($root) + 1);
+                $mods{$mod} = 1 if _matches($mod, [$p]);
+            } }, $top);
+        }
+    }
+    return sort keys %mods;
+}
+
 # ---------------------------------------------------------------- pack ----
 sub cmd_pack {
     my (@args) = @_;
@@ -55,15 +139,12 @@ sub cmd_pack {
     my $trace = $fp->trace(args => [$script, @args]);
     my @modules = grep { length } split /\r?\n/, $trace;
 
-    # 2. drop core modules (is_core expects the "Foo::Bar" form)
+    # 2. drop core and --exclude modules (both match the "Foo::Bar" form)
     require Module::CoreList;
-    my @noncore;
-    for my $m (@modules) {
-        (my $name = $m) =~ s{/}{::}g;
-        $name =~ s{\.pm$}{};
-        push @noncore, $m unless Module::CoreList::is_core($name);
-    }
-    @modules = @noncore;
+    @modules = grep {
+        my $name = _path_to_mod($_);
+        !Module::CoreList::is_core($name) && !_matches($name, $O{exclude});
+    } @modules;
 
     # 3+4. packlists -> tree, into a temp dir we throw away. Debian- and
     # hand-installed modules have no .packlist, so any noncore dep that fatpack
@@ -135,7 +216,7 @@ sub _bundle_unpacklisted {
         $SLIMIFIED_DEPS{$target} = \@deps;
         for my $dep (@deps) {
             require Module::CoreList;
-            next if Module::CoreList::is_core($dep);
+            next if Module::CoreList::is_core($dep) || _held_back($dep);
             local $SIG{__WARN__} = sub {};
             my ($dpath) = $fp->packlists_containing([$dep]);
             _bundle_unpacklisted($fp, $fatlib, $dep) unless $dpath;
@@ -287,10 +368,8 @@ sub _lib_class_index {
     my %classes;
     for my $path (@$pm_files) {
         next unless $path =~ m{^\Q$lib\E/};
-        (my $cp = $path) =~ s/$strip_re//;
-        $cp =~ s{/}{::}g;
-        $cp =~ s{\.pm$}{};
-        $classes{$cp} = 1;
+        (my $rel = $path) =~ s/$strip_re//;
+        $classes{ _path_to_mod($rel) } = 1;
     }
     return \%classes;
 }
@@ -317,9 +396,8 @@ sub _decide_bundle_set {
     } else {
         my (%lib_path, %fatlib_mod);
         for my $path (@$pm_files) {
-            (my $mod = $path) =~ s/$strip_re//;
-            $mod =~ s{/}{::}g;
-            $mod =~ s{\.pm$}{};
+            (my $rel = $path) =~ s/$strip_re//;
+            my $mod = _path_to_mod($rel);
             if ($path =~ m{^\Q$fatlib\E/}) {
                 $fatlib_mod{$mod} = 1;
             } elsif ($path =~ m{^\Q$lib\E/}) {
@@ -372,6 +450,7 @@ sub _decide_bundle_set {
         };
         $enqueue = sub {
             my ($mod) = @_;
+            return if _held_back($mod);
             return if $seen{$mod}++;
             return if $inlined_finder{$mod};
             require Module::CoreList;
@@ -429,13 +508,17 @@ sub _decide_bundle_set {
                 }
             }
         }
+        $enqueue->($_) for _included_modules($lib, $fatlib, @INC);
+        _release_gated(sub {
+            my ($mod) = @_;
+            return $fatlib_mod{$mod} || -f "$fatlib/" . _mod_to_path($mod)
+                || ($lib_path{$mod} && $to_bundle{$lib_path{$mod}});
+        }, $enqueue);
         if (@unresolved) {
             my @genuine;
             require Module::CoreList;
             for my $mod (@unresolved) {
-                (my $name = $mod) =~ s{/}{::}g;
-                $name =~ s{\.pm$}{};
-                push @genuine, $mod unless Module::CoreList::is_core($name);
+                push @genuine, $mod unless Module::CoreList::is_core(_path_to_mod($mod));
             }
             if (@genuine) {
                 warn "slimpack: unresolved dependencies: @genuine\n";
@@ -443,6 +526,9 @@ sub _decide_bundle_set {
         }
         @paths_to_bundle = sort keys %to_bundle;
     }
+    my %mod_of = map { (my $rel = $_) =~ s/$strip_re//; ($_ => _path_to_mod($rel)) } @paths_to_bundle;
+    my %in = map { $_ => 1 } grep { !_matches($_, $O{exclude}) } values %mod_of;
+    @paths_to_bundle = grep { !_dropped($mod_of{$_}, \%in) } @paths_to_bundle;
     return ($main, @paths_to_bundle);
 }
 
@@ -656,6 +742,8 @@ Options (pack and bundle):
                        is kept verbatim either way)
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
   --bundle-lib-all     include every .pm under --lib, even if unreferenced
+  --include MODULE     also bundle MODULE (repeatable; * and ? are wildcards)
+  --exclude MODULE     never bundle MODULE (repeatable; * and ? are wildcards)
   -m/-M/-e/-E          build the boot program from perl-binary switches
 
 Options (minify):
@@ -690,7 +778,7 @@ if (@ARGV && $ARGV[0] =~ /^(?:pack|trace|packlists-for|tree|bundle|minify)$/) {
        rename_vars => 1, rename_subs => 1, rewrite => 0, compress => 1,
        rename_modules => 1, rename_exports => 1,
        fatlib_verbatim => 1,
-       m => [], M => [], e => [], E => []);
+       m => [], M => [], e => [], E => [], include => [], exclude => []);
 
 if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
     Getopt::Long::Configure('no_ignorecase');
@@ -708,6 +796,8 @@ if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
         'compress!'         => \$O{compress},
         'no-inline-plugins' => sub { $O{inline_plugins} = 0 },
         'bundle-lib-all'    => \$O{bundle_lib_all},
+        'include=s@'        => $O{include},
+        'exclude=s@'        => $O{exclude},
         'm=s@'              => $O{m},
         'M=s@'              => $O{M},
         'e=s@'              => $O{e},
@@ -890,6 +980,22 @@ Keep Module::Pluggable as a runtime dependency instead of inlining plugins.
 
 Include every C<.pm> under --lib, even if not referenced. By default only
 statically-reachable lib modules are bundled; fatlib is always fully included.
+
+=item --include MODULE
+
+Also bundle MODULE and what it loads, for modules the script loads in a way
+slimpack can't see, such as a plugin chosen at runtime.  Repeat it for more
+modules.  C<*> and C<?> work as wildcards, so C<--include 'DateTime::TimeZone::*'>
+takes all of them.
+
+=item --exclude MODULE
+
+Never bundle MODULE, even when something loads it.  Takes the same patterns
+as C<--include>.  Use it to leave out optional parts of a dependency the
+script never uses.
+
+Moo's Moose support is left out without this: C<Moo::HandleMoose>, which
+loads Moose, is only bundled when Moose is in the bundle anyway.
 
 =item -m MODULE
 
