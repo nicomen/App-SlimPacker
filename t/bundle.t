@@ -129,13 +129,14 @@ QBOOT
     like $c, qr/bless\\%c,\$d;/, 'compact loader: bless+unshift {$d} fragment';
     unlike $c, qr/__SLPACK_ENTRIES__/, 'loader placeholder spliced away';
     like $c, qr/use Compress::Raw::Zlib \(\);/, 'compressed loader: core zlib loaded';
-    like $c, qr/use MIME::Base64 qw\(decode_base64\);/, 'compressed loader: core base64 loaded';
-    my ($table) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
+    unlike $c, qr/use MIME::Base64/, 'default loader is binary: no base64 dependency';
+    unlike $c, qr/[\x0d\x1a]/, 'default bundle contains no CR or ctrl-Z bytes';
+    my ($table) = $c =~ /BEGIN\{my%c=\((.*?)\);my%u=/s
         or die "cannot locate module table in bundle";
     unlike $table, qr/\\\$/, 'module table has no escaped sigils (all single-quoted)';
-    like $table, qr/"App\/MyMod\.pm"=>'[A-Za-z0-9+\/=]+'/, 'module source deflate+base64 in table (default)';
+    like $table, qr/"App\/MyMod\.pm"=>'/, 'module source a quoted literal in table (binary, default)';
     unlike $table, qr/package App::MyMod;/, 'compressed source not embedded verbatim';
-    like $table, qr/"__MAIN__"=>'[A-Za-z0-9+\/=]+'/, 'boot program deflate+base64 in table (default)';
+    like $table, qr/"__MAIN__"=>'/, 'boot program entry in table (binary, default)';
     unlike $c, qr/print App::MyMod::greet\('cli'\),/, 'boot program text not embedded verbatim (compressed)';
     is `"$td/myapp_bundled"`, "hi cli\n", 'bundled script runs standalone';
     {
@@ -154,34 +155,74 @@ QBOOT
     is `"$td/myapp_plain"`, "hi cli\n", 'plain bundle runs standalone';
     is `"$td/myapp_plain"`, `"$td/myapp_bundled"`, 'compressed and plain bundles behave identically';
 
+    # -- no-binary: base64 entries, a plain text file at the cost of size
+    ($out, $rc) = run_cli('-o', "$td/myapp_base64", '--no-binary', '--lib', "$td/lib", "$td/bin/myapp");
+    is $rc, 0, '--no-binary build exits 0';
+    $c = file_content("$td/myapp_base64");
+    like $c, qr/use Compress::Raw::Zlib \(\);/, 'base64 loader: core zlib loaded';
+    like $c, qr/use MIME::Base64 qw\(decode_base64\);/, 'base64 loader: core base64 loaded';
+    my ($btable) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$x=/s
+        or die "cannot locate module table in base64 bundle";
+    like $btable, qr/"App\/MyMod\.pm"=>'[A-Za-z0-9+\/=]+'/, 'module source deflate+base64 in table';
+    unlike $btable, qr/package App::MyMod;/, 'base64 source not embedded verbatim';
+    unlike $c, qr/[^\t\n\x20-\x7e]/, '--no-binary bundle is pure printable ASCII';
+    cmp_ok length(file_content("$td/myapp_bundled")), '<', length($c),
+        'default binary bundle smaller than --no-binary bundle';
+    is `"$td/myapp_base64"`, "hi cli\n", '--no-binary bundle runs standalone';
+
+    # -- --binary without compression is refused
+    ($out, $rc) = run_cli('-o', "$td/myapp_nope", '--binary', '--no-compress', '--lib', "$td/lib", "$td/bin/myapp");
+    isnt $rc, 0, '--binary --no-compress is an error';
+    like $out, qr/--binary needs compression/, '--binary --no-compress error message';
+
     # -- explicit --compress flag (default, but the switch must work)
     ($out, $rc) = run_cli('-o', "$td/myapp_comp", '--compress', '--lib', "$td/lib", "$td/bin/myapp");
     is $rc, 0, '--compress flag build exits 0';
     like file_content("$td/myapp_comp"), qr/use Compress::Raw::Zlib \(\);/, '--compress embeds compressed loader';
     is `"$td/myapp_comp"`, "hi cli\n", '--compress bundle runs';
 
-    # -- a boot program with __DATA__/__END__ cannot be string-eval'd, so it is
-    #    left uncompressed (with a warning) while modules stay compressed
+    # -- a boot program with __DATA__/__END__ is compressed like everything
+    #    else: the data section is split into its own '__DATA__' entry and
+    #    the loader aliases *main::DATA to an in-memory handle over it
     write_fixture("$td/bin/dataapp", <<'DL');
 #!/usr/bin/perl
 use lib 'lib';
 use App::MyMod;
 print App::MyMod::greet('d'), "\n" . <DATA>;
+print "rest: $_" while <DATA>;
 __DATA__
 data line
+more data
 DL
     ($out, $rc) = run_cli('-o', "$td/dataapp_bundled", '--lib', "$td/lib", "$td/bin/dataapp");
     is $rc, 0, 'data-section boot build exits 0';
-    like $out, qr/leaving the boot program uncompressed/, 'warns that boot program left uncompressed';
+    unlike $out, qr/uncompressed/, 'no warning: data-section boot program is compressed now';
     my $dc = file_content("$td/dataapp_bundled");
-    like $dc, qr/^__DATA__$/m, 'compressed build keeps __DATA__ at a line start';
-    like $dc, qr/print App::MyMod::\w+\('d'\),"\\n"\.<DATA>;\n__DATA__\n/, 'boot program embedded verbatim despite --compress';
-    my ($dt) = $dc =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
+    unlike $dc, qr/^__DATA__$/m, 'no verbatim __DATA__ section in the bundle';
+    unlike $dc, qr/data line/, 'data section not embedded verbatim';
+    like $dc, qr/fileno\*main::DATA/, 'loader guards an already-open main::DATA';
+    like $dc, qr/\*main::DATA=/, 'loader aliases *main::DATA';
+    my ($dt) = $dc =~ /BEGIN\{my%c=\((.*?)\);my%u=/s
         or die "cannot locate module table in data bundle";
-    like $dt, qr/"App\/MyMod\.pm"=>'[A-Za-z0-9+\/=]+'/, 'modules still compressed when boot program is not';
-    unlike $dt, qr/__MAIN__/, 'no __MAIN__ entry when boot program left raw';
-    is `"$td/dataapp_bundled"`, "hi d\ndata line\n", 'data-section bundle runs (module + <DATA>)';
+    like $dt, qr/"__MAIN__"=>'/, 'boot program compressed despite data section';
+    like $dt, qr/"__DATA__"=>'/, 'data section compressed as its own entry';
+    is `"$td/dataapp_bundled"`, "hi d\ndata line\nrest: more data\n", 'data-section bundle runs (module + <DATA>)';
     is `"$td/dataapp_bundled"`, `perl -I"$td/lib" "$td/bin/dataapp"`, 'data-section bundle matches running the raw script';
+
+    # -- same boot program under --no-binary
+    ($out, $rc) = run_cli('-o', "$td/dataapp_base64", '--no-binary', '--lib', "$td/lib", "$td/bin/dataapp");
+    is $rc, 0, 'data-section --no-binary build exits 0';
+    like file_content("$td/dataapp_base64"), qr/"__DATA__"=>'[A-Za-z0-9+\/=]+'/,
+        'data section deflate+base64 under --no-binary';
+    is `"$td/dataapp_base64"`, "hi d\ndata line\nrest: more data\n", 'data-section --no-binary bundle runs';
+
+    # -- a boot program that bundles no modules at all still builds a valid
+    #    table (the __MAIN__/__DATA__ entries must not leave a stray comma)
+    write_fixture("$td/bin/lonely", "print 'solo: ' . <DATA>;\n__DATA__\nok\n");
+    mkpath("$td/emptylib"); mkpath("$td/emptyfat");
+    ($out, $rc) = run_cli('-o', "$td/lonely_bundled", '--lib', "$td/emptylib", '--fatlib', "$td/emptyfat", "$td/bin/lonely");
+    is $rc, 0, 'module-less boot build exits 0';
+    is `"$td/lonely_bundled"`, "solo: ok\n", 'module-less bundle runs (boot + data only)';
 
     # -- pack_string endings under a real bundle: quote-rich module must land
     #    in a q<delim> literal, backslash module in an escaped single-quote,
@@ -205,9 +246,9 @@ DL
     ($out, $rc) = run_cli('-o', "$td/quback_bundled", '--lib', "$td/lib", "$td/bin/quback");
     is $rc, 0, 'quback build exits 0';
     $c = file_content("$td/quback_bundled");
-    my ($tableq) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
+    my ($tableq) = $c =~ /BEGIN\{my%c=\((.*?)\);my%u=/s
         or die "cannot locate module table in quback bundle";
-    like $tableq, qr/"App\/QuOt\.pm"=>'[A-Za-z0-9+\/=]+'/, 'quote-rich module deflate+base64 compressed';
+    like $tableq, qr/"App\/QuOt\.pm"=>'/, 'quote-rich module compressed into table';
     is `"$td/quback_bundled"`, "he said 'hi'\na\\b\n", 'compressed backslash/quotes round-trip byte-identically';
     is `"$td/quback_bundled"`, `"$td/quback_plain"`, 'compressed and plain quback behave identically';
 

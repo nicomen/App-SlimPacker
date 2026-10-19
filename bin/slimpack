@@ -298,17 +298,39 @@ sub cmd_minify {
 }
 
 # ------------------------------------------------------------- bundle ----
-# Best-level deflate of a module source, base64-encoded so installation of the
-# source literal is robust on any platform / encoding.
-sub _zlib_base64 {
+# Best-level deflate of a module source.
+sub _deflate {
     my ($src) = @_;
     require Compress::Raw::Zlib;
-    require MIME::Base64;
     my $d   = Compress::Raw::Zlib::Deflate->new(-Level => 9);
     my $out = '';
     $d->deflate(\$src, $out);
     $d->flush(my $tail);
-    return MIME::Base64::encode_base64($out . $tail, '');
+    return $out . $tail;
+}
+
+# Deflate, base64-encoded so installation of the source literal is robust on
+# any platform / encoding.
+sub _zlib_base64 {
+    my ($src) = @_;
+    require MIME::Base64;
+    return MIME::Base64::encode_base64(_deflate($src), '');
+}
+
+# Deflate, stored as escaped binary (--binary): instead of base64 only the
+# bytes a text-mode read or the single-quoted literal could mangle are
+# escaped -- \x01 (the escape byte itself), LF and CR (so no line-ending
+# translation ever touches the payload), ^Z (EOF in Windows text mode),
+# backslash and the quote delimiter.  ~2% overhead instead of base64's 33%,
+# but the bundle is no longer a viewable text file.  Returns the complete
+# single-quoted literal.
+my %BIN_ESC = ("\x01" => "\x01\x01", "\x0a" => "\x01n", "\x0d" => "\x01r",
+               "\x1a" => "\x01z", "\\" => "\x01b", "'" => "\x01q");
+sub _zlib_binary {
+    my ($src) = @_;
+    my $out = _deflate($src);
+    $out =~ s/([\x01\x0a\x0d\x1a\\'])/$BIN_ESC{$1}/g;
+    return "'" . $out . "'";
 }
 
 sub cmd_bundle {
@@ -638,11 +660,17 @@ sub _emit_bundle {
     $main =~ s/^#!\S+//;
     $main =~ s{use lib[^;]+;}{}g;
 
-    # The boot program is compressed the same way as modules unless it
-    # contains __DATA__ or __END__, which can't survive string-eval.
-    my $main_compressed = $O{compress} && $main !~ /^__(?:DATA|END)__\b/m;
-    if ($O{compress} && !$main_compressed) {
-        warn "slimpack: boot program has a __DATA__/__END__ section; leaving the boot program uncompressed\n";
+    # The boot program is compressed the same way as modules.  A
+    # __DATA__/__END__ section can't survive string-eval, so it is split off
+    # and bundled as its own '__DATA__' entry; the loader opens an in-memory
+    # handle over it and aliases *main::DATA before the boot program runs
+    # (semantics are the same except fileno(DATA), which has no OS
+    # descriptor, and tell(DATA), which counts from the data, not the file).
+    my $main_compressed = $O{compress};
+    my $data_section;
+    if ($main_compressed && $main =~ /^__(?:DATA|END)__[^\n]*\n?/m) {
+        $data_section = substr($main, $+[0]);
+        $main         = substr($main, 0, $-[0]);
     }
 
     my @inc_entries = map { $meta->{$_}{inc_key} } @$paths;
@@ -653,12 +681,16 @@ sub _emit_bundle {
     @code_by_file{@inc_entries} = @modules;
 
     use B qw(perlstring);
-    my $entries = join ',',
-        map { perlstring($_) . "=>" . pack_string(
-                 $O{compress} ? _zlib_base64($code_by_file{$_}) : $code_by_file{$_}) }
+    my $literal = $O{binary}   ? \&_zlib_binary
+                : $O{compress} ? sub { pack_string(_zlib_base64($_[0])) }
+                :                \&pack_string;
+    my @entries = map { perlstring($_) . "=>" . $literal->($code_by_file{$_}) }
         @inc_entries;
-    $entries .= ',' . perlstring('__MAIN__') . '=>' . pack_string(_zlib_base64($main))
+    push @entries, perlstring('__MAIN__') . '=>' . $literal->($main)
         if $main_compressed;
+    push @entries, perlstring('__DATA__') . '=>' . $literal->($data_section)
+        if defined $data_section;
+    my $entries = join ',', @entries;
 
     my $loader = $O{compress} ? _loader_text_compressed() : _loader_text_plain();
     my ($pre, $post) = split /__SLPACK_ENTRIES__/, $loader, 2;
@@ -675,13 +707,27 @@ sub _emit_bundle {
     }
 }
 
+# Loader for compressed bundles.  Only the head differs between base64
+# (default) and --binary entries: the decoder closure $x, and whether
+# MIME::Base64 is needed.  The shared tail installs the lazy @INC hook,
+# aliases *main::DATA to the '__DATA__' entry if the boot program had a data
+# section (leaving an already-open main::DATA alone, with a warning), and
+# evals the '__MAIN__' entry.
 sub _loader_text_compressed {
-    return <<'LOADER';
+    my $head = $O{binary} ? <<'HEAD_BINARY' : <<'HEAD_BASE64';
+#!/usr/bin/perl
+use Compress::Raw::Zlib ();
+BEGIN{my%c=(__SLPACK_ENTRIES__);my%u=("\x01"=>"\x01",n=>"\n",r=>"\r",z=>"\x1a",b=>"\\",q=>"'");my$x=sub{my($b)=@_;$b=~s/\x01(.)/$u{$1}/g;my$i=Compress::Raw::Zlib::Inflate->new;my$g="";$i->inflate($b,\$g);$g};
+HEAD_BINARY
 #!/usr/bin/perl
 use Compress::Raw::Zlib ();
 use MIME::Base64 qw(decode_base64);
-BEGIN{my%c=(__SLPACK_ENTRIES__);my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$b=$c{$f};my$i=Compress::Raw::Zlib::Inflate->new;my$g="";$i->inflate(decode_base64($b),\$g);open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;my$j=$c{'__MAIN__'};my$k=Compress::Raw::Zlib::Inflate->new;my$l="";$k->inflate(decode_base64($j),\$l);eval$l;die$@ if$@};
-LOADER
+BEGIN{my%c=(__SLPACK_ENTRIES__);my$x=sub{my$i=Compress::Raw::Zlib::Inflate->new;my$g="";$i->inflate(decode_base64($_[0]),\$g);$g};
+HEAD_BASE64
+    chomp $head;
+    return $head . <<'TAIL';
+my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$b=$c{$f};my$g=$x->($b);open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;if(defined(my$D=$c{'__DATA__'})){if(defined fileno*main::DATA){warn"slimpack: main::DATA already open; leaving it\n"}else{my$v=$x->($D);open my$h,'<',\$v or die"slimpack DATA: $!";*main::DATA=$h}}if(defined(my$j=$c{'__MAIN__'})){my$l=$x->($j);eval$l;die$@ if$@}};
+TAIL
 }
 
 sub _loader_text_plain {
@@ -736,10 +782,14 @@ Options (pack and bundle):
   --rewrite / --no-rewrite  additionally shorten keywords/operators to
                        equivalent forms (foreach->for, m/->, +=1->++, etc.);
                        experimental, off by default
-  --compress / --no-compress  deflate + base64 module sources and the boot
-                       program (on by default; --no-compress embeds them
-                       verbatim; a boot program with a __DATA__/__END__ section
-                       is kept verbatim either way)
+  --compress / --no-compress  deflate module sources and the boot program,
+                       including its __DATA__/__END__ section (on by default;
+                       --no-compress embeds them verbatim)
+  --binary / --no-binary  store the compressed sources as escaped binary
+                       (default, smallest) or base64 with --no-binary, which
+                       keeps the bundle a plain text file (~33% bigger payload)
+                       that survives git, diff, mail and copy-paste; neither
+                       is readable -- for that, use --no-compress
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
   --bundle-lib-all     include every .pm under --lib, even if unreferenced
   --include MODULE     also bundle MODULE (repeatable; * and ? are wildcards)
@@ -776,6 +826,7 @@ if (@ARGV && $ARGV[0] =~ /^(?:pack|trace|packlists-for|tree|bundle|minify)$/) {
 %O = (lib => 'lib', fatlib => 'fatlib', output => 'a.out',
        inline_plugins => 1, no_minify => 0, bundle_lib_all => 0,
        rename_vars => 1, rename_subs => 1, rewrite => 0, compress => 1,
+       binary => undef,   # default: follow compress; --no-binary forces base64
        rename_modules => 1, rename_exports => 1,
        fatlib_verbatim => 1,
        m => [], M => [], e => [], E => [], include => [], exclude => []);
@@ -794,6 +845,7 @@ if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
         'rename-exports!'   => \$O{rename_exports},
         'rewrite!'          => \$O{rewrite},
         'compress!'         => \$O{compress},
+        'binary!'           => \$O{binary},
         'no-inline-plugins' => sub { $O{inline_plugins} = 0 },
         'bundle-lib-all'    => \$O{bundle_lib_all},
         'include=s@'        => $O{include},
@@ -805,6 +857,9 @@ if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
         'help'              => \my $help,
     ) or exit 2;
     if ($help) { print _usage(); exit 0; }
+    die "slimpack: --binary needs compression; drop --no-compress\n"
+        if $O{binary} && !$O{compress};
+    $O{binary} //= $O{compress};
 }
 
 my $minify_out;
@@ -960,16 +1015,42 @@ too.
 
 =item --compress, --no-compress
 
-Deflate + base64 the minified source of each bundled module -- and the boot
-program, unless it contains a C<__DATA__>/C<__END__> section (default), or embed
-them verbatim with C<--no-compress>.  Compression happens at install time at
-the best level with the core C<Compress::Raw::Zlib> module and C<MIME::Base64>,
-and the embedded loader (also core-only) decompresses lazily exactly when a
-module is C<require>d (or just before the boot program is C<eval>d).  A boot
-program with a data section cannot be string-eval'd, so it is kept verbatim and
-a warning is issued even with compression on.  Raw C<--no-compress> bundles
-keep the sources and boot program visible and readable, at the cost of a larger
-file.
+Deflate the minified source of each bundled module -- and the boot program
+(default), or embed them verbatim with C<--no-compress>.  Compression happens
+at install time at the best level with the core C<Compress::Raw::Zlib>
+module, and the embedded loader (also core-only) decompresses lazily exactly
+when a module is C<require>d (or just before the boot program is C<eval>d).
+How the compressed bytes are stored is picked with L</--binary, --no-binary>.
+Raw C<--no-compress> bundles keep the sources and boot program visible and
+readable, at the cost of a larger file.
+
+A boot-program C<__DATA__>/C<__END__> section is compressed too: it is split
+off, bundled on its own, and served through an in-memory handle the loader
+installs as C<*main::DATA> before the boot program runs (a C<main::DATA>
+that something already opened is left alone, with a warning).  Reading,
+C<seek>, C<tell> and C<eof> work as usual; the differences are that
+C<fileno(DATA)> is -1, as there is no OS file descriptor behind it, and that
+C<tell> counts from the start of the data rather than of the script file.
+
+=item --binary, --no-binary
+
+Store the compressed sources as escaped binary (the default), or
+base64-encoded with C<--no-binary>.  In binary form only the bytes that could
+be mangled in transit or by the Perl parser are escaped (CR, LF, ctrl-Z,
+backslash, the quote), so the payload is about 2% larger than the raw deflate
+output instead of base64's 33%, making the bundle roughly 25% smaller; the
+loader also drops the C<MIME::Base64> dependency.  The escaping keeps the
+payload free of CR, LF and ctrl-Z bytes, so running the bundle is safe on
+every platform, including Windows text-mode reads.
+
+A binary bundle still contains NUL and high-bit bytes, so treat it as an
+opaque artifact and move it byte-for-byte: an editor that re-saves it as
+UTF-8, a copy-paste, or a transfer in text mode corrupts it silently.  Use
+C<--no-binary> when the bundle must stay a plain text file that survives
+those channels -- checked into a repository and diffed, sent by mail, pasted
+into a terminal.  Neither form makes the sources readable; to inspect or
+debug what a bundle runs, use C<--no-compress> (and C<--no-minify> for the
+verbatim sources).
 
 =item --no-inline-plugins
 

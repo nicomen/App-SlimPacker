@@ -1,5 +1,14 @@
 Revision history for App-SlimPacker
 
+0.06
+    - New: compressed sources are stored as escaped binary, about 25% smaller.
+      Use --no-binary for a plain-text (base64) bundle that survives diff,
+      mail and copy-paste.
+    - New: a boot program's __DATA__/__END__ section is compressed too, read
+      through an in-memory DATA handle; it is no longer left verbatim with a
+      warning.
+    - Fix: bundling a program with no modules produced a syntax error.
+
 0.05  2026-10-19
     - Minifier moved to its own module, App::SlimPacker::Minify.
     - New: rename sub and method names across the whole bundle
