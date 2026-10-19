@@ -10,3 +10,5 @@
 ^nytprof
 ^\.nytprof
 \.(tar\.gz|tgz|zip)$
+^fatlib/
+^fatpacker\.trace$
