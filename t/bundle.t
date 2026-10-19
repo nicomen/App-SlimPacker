@@ -138,10 +138,10 @@ QBOOT
     unlike $table, qr/package App::MyMod;/, 'compressed source not embedded verbatim';
     like $table, qr/"__MAIN__"=>'/, 'boot program entry in table (binary, default)';
     unlike $c, qr/print App::MyMod::greet\('cli'\),/, 'boot program text not embedded verbatim (compressed)';
-    is `"$td/myapp_bundled"`, "hi cli\n", 'bundled script runs standalone';
+    is `"$^X" "$td/myapp_bundled"`, "hi cli\n", 'bundled script runs standalone';
     {
         local $ENV{PERL5LIB};
-        is `"$td/myapp_bundled"`, "hi cli\n", 'compressed bundle runs with @INC pruned';
+        is `"$^X" "$td/myapp_bundled"`, "hi cli\n", 'compressed bundle runs with @INC pruned';
     }
 
     # -- no-compress: identical behavior from visible, readable source literals
@@ -152,8 +152,8 @@ QBOOT
     my ($table3) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
         or die "cannot locate module table in plain bundle";
     like $table3, qr/"App\/MyMod\.pm"=>'package App::MyMod;/, 'plain: module code embedded as single-quoted literal (pack_string)';
-    is `"$td/myapp_plain"`, "hi cli\n", 'plain bundle runs standalone';
-    is `"$td/myapp_plain"`, `"$td/myapp_bundled"`, 'compressed and plain bundles behave identically';
+    is `"$^X" "$td/myapp_plain"`, "hi cli\n", 'plain bundle runs standalone';
+    is `"$^X" "$td/myapp_plain"`, `"$^X" "$td/myapp_bundled"`, 'compressed and plain bundles behave identically';
 
     # -- no-binary: base64 entries, a plain text file at the cost of size
     ($out, $rc) = run_cli('-o', "$td/myapp_base64", '--no-binary', '--lib', "$td/lib", "$td/bin/myapp");
@@ -168,7 +168,7 @@ QBOOT
     unlike $c, qr/[^\t\n\x20-\x7e]/, '--no-binary bundle is pure printable ASCII';
     cmp_ok length(file_content("$td/myapp_bundled")), '<', length($c),
         'default binary bundle smaller than --no-binary bundle';
-    is `"$td/myapp_base64"`, "hi cli\n", '--no-binary bundle runs standalone';
+    is `"$^X" "$td/myapp_base64"`, "hi cli\n", '--no-binary bundle runs standalone';
 
     # -- --binary without compression is refused
     ($out, $rc) = run_cli('-o', "$td/myapp_nope", '--binary', '--no-compress', '--lib', "$td/lib", "$td/bin/myapp");
@@ -179,7 +179,7 @@ QBOOT
     ($out, $rc) = run_cli('-o', "$td/myapp_comp", '--compress', '--lib', "$td/lib", "$td/bin/myapp");
     is $rc, 0, '--compress flag build exits 0';
     like file_content("$td/myapp_comp"), qr/use Compress::Raw::Zlib \(\);/, '--compress embeds compressed loader';
-    is `"$td/myapp_comp"`, "hi cli\n", '--compress bundle runs';
+    is `"$^X" "$td/myapp_comp"`, "hi cli\n", '--compress bundle runs';
 
     # -- a boot program with __DATA__/__END__ is compressed like everything
     #    else: the data section is split into its own '__DATA__' entry and
@@ -206,15 +206,15 @@ DL
         or die "cannot locate module table in data bundle";
     like $dt, qr/"__MAIN__"=>'/, 'boot program compressed despite data section';
     like $dt, qr/"__DATA__"=>'/, 'data section compressed as its own entry';
-    is `"$td/dataapp_bundled"`, "hi d\ndata line\nrest: more data\n", 'data-section bundle runs (module + <DATA>)';
-    is `"$td/dataapp_bundled"`, `perl -I"$td/lib" "$td/bin/dataapp"`, 'data-section bundle matches running the raw script';
+    is `"$^X" "$td/dataapp_bundled"`, "hi d\ndata line\nrest: more data\n", 'data-section bundle runs (module + <DATA>)';
+    is `"$^X" "$td/dataapp_bundled"`, `"$^X" -I"$td/lib" "$td/bin/dataapp"`, 'data-section bundle matches running the raw script';
 
     # -- same boot program under --no-binary
     ($out, $rc) = run_cli('-o', "$td/dataapp_base64", '--no-binary', '--lib', "$td/lib", "$td/bin/dataapp");
     is $rc, 0, 'data-section --no-binary build exits 0';
     like file_content("$td/dataapp_base64"), qr/"__DATA__"=>'[A-Za-z0-9+\/=]+'/,
         'data section deflate+base64 under --no-binary';
-    is `"$td/dataapp_base64"`, "hi d\ndata line\nrest: more data\n", 'data-section --no-binary bundle runs';
+    is `"$^X" "$td/dataapp_base64"`, "hi d\ndata line\nrest: more data\n", 'data-section --no-binary bundle runs';
 
     # -- a boot program that bundles no modules at all still builds a valid
     #    table (the __MAIN__/__DATA__ entries must not leave a stray comma)
@@ -222,7 +222,17 @@ DL
     mkpath("$td/emptylib"); mkpath("$td/emptyfat");
     ($out, $rc) = run_cli('-o', "$td/lonely_bundled", '--lib', "$td/emptylib", '--fatlib', "$td/emptyfat", "$td/bin/lonely");
     is $rc, 0, 'module-less boot build exits 0';
-    is `"$td/lonely_bundled"`, "solo: ok\n", 'module-less bundle runs (boot + data only)';
+    is `"$^X" "$td/lonely_bundled"`, "solo: ok\n", 'module-less bundle runs (boot + data only)';
+
+    # -- shebang: the boot script's own is kept (tested on myapp above); a
+    #    script without one gets the portable env form, --shebang overrides
+    like file_content("$td/lonely_bundled"), qr{^#!/usr/bin/env perl\n},
+        'shebang-less boot script gets #!/usr/bin/env perl';
+    ($out, $rc) = run_cli('-o', "$td/lonely_sb", '--shebang', '/opt/perl/bin/perl -w',
+        '--lib', "$td/emptylib", '--fatlib', "$td/emptyfat", "$td/bin/lonely");
+    is $rc, 0, '--shebang build exits 0';
+    like file_content("$td/lonely_sb"), qr{^#!/opt/perl/bin/perl -w\n},
+        '--shebang overrides the bundle shebang (#! added)';
 
     # -- pack_string endings under a real bundle: quote-rich module must land
     #    in a q<delim> literal, backslash module in an escaped single-quote,
@@ -235,10 +245,10 @@ DL
     my ($table2) = $c =~ /BEGIN\{my%c=\((.*?)\);my\$d=/s
         or die "cannot locate module table in quback bundle";
     unlike $table2, qr/\\\$/ , 'quback table has no perlstring sigil escapes';
-    is `"$td/quback_plain"`, "he said 'hi'\na\\b\n", 'q-delim and fallback modules run standalone';
+    is `"$^X" "$td/quback_plain"`, "he said 'hi'\na\\b\n", 'q-delim and fallback modules run standalone';
     {
         local $ENV{PERL5LIB};
-        is `"$td/quback_plain"`, "he said 'hi'\na\\b\n", 'plain stress bundle runs with @INC pruned';
+        is `"$^X" "$td/quback_plain"`, "he said 'hi'\na\\b\n", 'plain stress bundle runs with @INC pruned';
     }
 
     # -- compressed equivalents of the same fixtures, incl. binary-clean
@@ -249,8 +259,8 @@ DL
     my ($tableq) = $c =~ /BEGIN\{my%c=\((.*?)\);my%u=/s
         or die "cannot locate module table in quback bundle";
     like $tableq, qr/"App\/QuOt\.pm"=>'/, 'quote-rich module compressed into table';
-    is `"$td/quback_bundled"`, "he said 'hi'\na\\b\n", 'compressed backslash/quotes round-trip byte-identically';
-    is `"$td/quback_bundled"`, `"$td/quback_plain"`, 'compressed and plain quback behave identically';
+    is `"$^X" "$td/quback_bundled"`, "he said 'hi'\na\\b\n", 'compressed backslash/quotes round-trip byte-identically';
+    is `"$^X" "$td/quback_bundled"`, `"$^X" "$td/quback_plain"`, 'compressed and plain quback behave identically';
 
     # -- unpacklisted (no .packlist) module pulled from @INC via $INC fallback
     #    A module installed into a dir on @INC with no .packlist (Debian /
@@ -266,10 +276,10 @@ DL
         is $rc, 0, 'unpacklisted-module build exits 0';
         $c = file_content("$td/eed_bundled");
         like $c, qr/"App\/Extra\/NoPacklist\.pm"=>/, 'no-packlist module bundled from @INC';
-        is `"$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs standalone';
+        is `"$^X" "$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs standalone';
         {
             local $ENV{PERL5LIB};
-            is `"$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs with @INC pruned';
+            is `"$^X" "$td/eed_bundled"`, "extra\n", 'unpacklisted-module bundle runs with @INC pruned';
         }
     }
 
@@ -285,7 +295,7 @@ DL
     like $c, qr/"App\/CoreDep\.pm"=>/, 'non-core dep module bundled';
     unlike $c, qr/"Carp\.pm"=>/, 'core module (Carp) NOT bundled';
     unlike $c, qr/"Config\.pm"=>/, 'core module (Config) NOT bundled';
-    is `"$td/cd_bundled"`, "ok\n", 'core-dep bundle runs standalone';
+    is `"$^X" "$td/cd_bundled"`, "ok\n", 'core-dep bundle runs standalone';
 
     # -- deeply-nested unpacklisted module: exercises _mod_to_path and is_core
     #    A two-level deep non-core module chain with no .packlist, requiring
@@ -306,7 +316,7 @@ DL
     like $c, qr/"Deep\/Pkg\/Sub\.pm"=>/, 'deep submodule bundled (path normalised)';
     {
         local $ENV{PERL5LIB};
-        is `"$td/deep_bundled"`, "deep nested\n", 'deep-nested bundle runs standalone';
+        is `"$^X" "$td/deep_bundled"`, "deep nested\n", 'deep-nested bundle runs standalone';
     }
 
     # -- output to stdout
@@ -337,7 +347,7 @@ DL
     $c = file_content("$td/nr");
     unlike $c, qr/# keep me/, '--no-rename minifies module comments';
     like $c, qr/\$who/, '--no-rename keeps variable names';
-    is `"$td/nr"`, "hi cli\n", '--no-rename bundle runs standalone';
+    is `"$^X" "$td/nr"`, "hi cli\n", '--no-rename bundle runs standalone';
 
     # -- plugin inlining (default on)
     ($out, $rc) = run_cli('-o', "$td/lab_bundled", '--no-compress', '--lib', "$td/lib", "$td/bin/lab");
@@ -347,7 +357,7 @@ like $c, qr/"App::Lab::Adapter::A","App::Lab::Adapter::B"/, 'plugin classes inli
 my ($pluglist) = $c =~ /\bsort\s*\(\s*((?:"[^"]+")(?:\s*,\s*"[^"]+")*)\)/;
 is $pluglist, '"App::Lab::Adapter::A","App::Lab::Adapter::B"', 'exactly the one-level plugins inlined';
 unlike $c, qr/\Quse Module::Pluggable\E/, 'Module::Pluggable removed from bundle';
-is `"$td/lab_bundled"`, "App::Lab::Adapter::A,App::Lab::Adapter::B\n", 'inlined script runs without Module::Pluggable';
+is `"$^X" "$td/lab_bundled"`, "App::Lab::Adapter::A,App::Lab::Adapter::B\n", 'inlined script runs without Module::Pluggable';
 
     # -- no-inline-plugins
     ($out, $rc) = run_cli('-o', "$td/nip", '--no-inline-plugins', '--no-compress', '--lib', "$td/lib", "$td/bin/lab");
@@ -369,12 +379,12 @@ is `"$td/lab_bundled"`, "App::Lab::Adapter::A,App::Lab::Adapter::B\n", 'inlined 
     ($out, $rc) = run_cli('-o', "$td/ovr", '-e', 'print qq(override )', "$td/bin/myapp");
     is $rc, 0, '-e override build exits 0';
     like $out, qr/ignoring script/, '-e warns about ignored script';
-    is `"$td/ovr"`, 'override ', '-e snippet wins over script';
+    is `"$^X" "$td/ovr"`, 'override ', '-e snippet wins over script';
 
     # -- -M module prepended to script
     ($out, $rc) = run_cli('-o', "$td/strict", '-M', 'strict', '--no-compress', '--lib', "$td/lib", "$td/bin/myapp");
     is $rc, 0, '-M build exits 0';
-    is `"$td/strict"`, "hi cli\n", '-M script runs';
+    is `"$^X" "$td/strict"`, "hi cli\n", '-M script runs';
     like file_content("$td/strict"), qr/use strict;\s*use App::MyMod;\s*print App::MyMod::\w+\('cli'\),"\\n";/, '-M line prepended before boot script (minified)';
 
     # -- -M list + -e program
@@ -382,20 +392,20 @@ is `"$td/lab_bundled"`, "App::Lab::Adapter::A,App::Lab::Adapter::B\n", 'inlined 
     is $rc, 0, '-M/-e program builds';
 my $ulc = file_content("$td/ul");
 like $ulc, qr/use List::Util qw\(sum\);\s*print sum\(1\.\.100\)/, '-M/-e both honored';
-is `"$td/ul"`, '5050', '-M List::Util=sum -e program runs';
+is `"$^X" "$td/ul"`, '5050', '-M List::Util=sum -e program runs';
 
     # -- -E enables features
     ($out, $rc) = run_cli('-o', "$td/sayb", '--no-compress', '-E', 'say "bye";');
     is $rc, 0, '-E program builds';
     like file_content("$td/sayb"), qr/use feature qw\(:all\);\s*say "bye";/, '-E prepends feature pragma';
-    is `"$td/sayb"`, "bye\n", '-E program runs';
+    is `"$^X" "$td/sayb"`, "bye\n", '-E program runs';
 
     # -- multiple -m
     ($out, $rc) = run_cli('-o', "$td/multi_m", '--no-compress', '-m', 'Carp', '-m', 'strict', '-e', 'print qq(ok)');
     is $rc, 0, 'multiple -m builds';
     my $mc = file_content("$td/multi_m");
     like $mc, qr/use Carp\(\);\s*use strict\(\);\s*print qq\(ok\)/, 'first -m as use X (); followed by second -m';
-    is `"$td/multi_m"`, 'ok', 'multiple -m program runs';
+    is `"$^X" "$td/multi_m"`, 'ok', 'multiple -m program runs';
 
     # -- bad option → Getopt fails, exit 2
     ($out, $rc) = run_cli('--bogus-flag', '-o', "$td/x", '--lib', "$td/lib", "$td/bin/myapp");
@@ -445,7 +455,7 @@ is `"$td/ul"`, '5050', '-M List::Util=sum -e program runs';
         like $c, qr/package App::Reachable::Sub;/, 'directly-used module bundled';
         like $c, qr/package App::Reachable;/,      'transitive dependency bundled';
         unlike $c, qr/package App::Unused;/,       'unused module NOT bundled';
-        is `"$td3/out"`, "1\n", 'reachable-only bundle runs';
+        is `"$^X" "$td3/out"`, "1\n", 'reachable-only bundle runs';
     }
 
     # -- --bundle-lib-all: every lib module bundled
@@ -552,7 +562,7 @@ PBOOT
         like $c, qr/use \w+(?:::\w+)+ qw/,        'use statement renamed in step';
         like $c, qr/require "\w+(?:\/\w+)+\.pm";/, 'string-form require path rewritten';
         unlike $c, qr/App::Pack::(?:Thing|Chair)/, 'no original package name left';
-        is `"$tdm/pkrm"`, "hi c\n42 42\n", 'rename-modules bundle runs standalone';
+        is `"$^X" "$tdm/pkrm"`, "hi c\n42 42\n", 'rename-modules bundle runs standalone';
 
         # A single-component package (no ::) keeps its name.
         write_fixture("$tdm/lib/Std.pm", <<'STD');
@@ -577,7 +587,7 @@ SBOOT
         like $c, qr/"Std\.pm"=>/,        'single-component loader key kept';
         like $c, qr/package Std;/,        'single-component package kept';
         like $c, qr/require "Std\.pm";/,  'Std.pm string require kept';
-        is `"$tdm/pkstd"`, "build 42\n",   'standalone-main bundle runs';
+        is `"$^X" "$tdm/pkstd"`, "build 42\n",   'standalone-main bundle runs';
 
         # --no-rename-modules keeps the original names (default alone does not
         # break existing bundles).
@@ -587,7 +597,7 @@ SBOOT
         $c = file_content("$tdm/pknrm");
         like $c, qr/"App\/Pack\/Thing\.pm"=>/,   'loader key kept verbatim';
         like $c, qr/package App::Pack::Thing;/,   'package declaration kept';
-        is `"$tdm/pknrm"`, "hi c\n42 42\n", 'no-rename-modules bundle runs';
+        is `"$^X" "$tdm/pknrm"`, "hi c\n42 42\n", 'no-rename-modules bundle runs';
 
         # --rename-exports: sub names that only pass through the export/import
         # protocol (no display strings) are shortened in step across modules.
@@ -599,7 +609,7 @@ SBOOT
         like $c, qr/\@EXPORT_OK=qw\(\w+\)/,   'export list entry renamed';
         unlike $c, qr/qw\(squeak\)/,         'squeak no longer verbatim in qw lists';
         unlike $c, qr/sub squeak\{/,         'squeak sub renamed';
-        is `"$tdm/pkex"`, "hi c\n42 42\n", 'rename-exports bundle runs standalone';
+        is `"$^X" "$tdm/pkex"`, "hi c\n42 42\n", 'rename-exports bundle runs standalone';
 
         # --rename-exports OFF freezes names that would round-trip through a
         # can()/import() string (the historical behavior).
@@ -610,7 +620,7 @@ SBOOT
         $c = file_content("$tdm/pknoex");
         like $c, qr/qw\(squeak\)/,      'squeak frozen in qw lists without rename-exports';
         like $c, qr/sub squeak\{/,      'squeak sub kept when rename-exports off';
-        is `"$tdm/pknoex"`, "hi c\n42 42\n", 'no-rename-exports bundle runs standalone';
+        is `"$^X" "$tdm/pknoex"`, "hi c\n42 42\n", 'no-rename-exports bundle runs standalone';
     }
 }
 

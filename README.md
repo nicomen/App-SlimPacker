@@ -88,6 +88,8 @@ slimpack bundle       [OPTIONS] script          # minify+bundle only (--lib/--fa
   --binary, --no-binary  store the compressed sources as escaped binary
                         (default, smallest) or as base64 with --no-binary,
                         which keeps the bundle a plain text file
+  --shebang LINE       shebang for the bundle (default: the boot script's own;
+                        without one, #!/usr/bin/env perl)
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
   --bundle-lib-all     include every .pm under --lib, even if not referenced
                        from the boot program (default: only statically-reachable

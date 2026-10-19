@@ -657,7 +657,13 @@ sub _emit_bundle {
         push @modules, $out;
     }
 
-    $main =~ s/^#!\S+//;
+    # The bundle keeps the boot script's own shebang line, captured in
+    # _boot_text before minification eats it (--shebang overrides it); a boot
+    # program without one gets the portable env form, since /usr/bin/perl
+    # does not exist everywhere (FreeBSD, custom perls).
+    my $shebang = $O{shebang} // '/usr/bin/env perl';
+    $shebang = "#!$shebang" if $shebang !~ /^#!/;
+    $main =~ s/\A#![^\n]*\n?//;
     $main =~ s{use lib[^;]+;}{}g;
 
     # The boot program is compressed the same way as modules.  A
@@ -694,7 +700,7 @@ sub _emit_bundle {
 
     my $loader = $O{compress} ? _loader_text_compressed() : _loader_text_plain();
     my ($pre, $post) = split /__SLPACK_ENTRIES__/, $loader, 2;
-    my $out = $pre . $entries . $post;
+    my $out = $shebang . "\n" . $pre . $entries . $post;
     $out .= $main unless $main_compressed;
 
     if ($O{output} eq '-') {
@@ -715,11 +721,9 @@ sub _emit_bundle {
 # evals the '__MAIN__' entry.
 sub _loader_text_compressed {
     my $head = $O{binary} ? <<'HEAD_BINARY' : <<'HEAD_BASE64';
-#!/usr/bin/perl
 use Compress::Raw::Zlib ();
 BEGIN{my%c=(__SLPACK_ENTRIES__);my%u=("\x01"=>"\x01",n=>"\n",r=>"\r",z=>"\x1a",b=>"\\",q=>"'");my$x=sub{my($b)=@_;$b=~s/\x01(.)/$u{$1}/g;my$i=Compress::Raw::Zlib::Inflate->new;my$g="";$i->inflate($b,\$g);$g};
 HEAD_BINARY
-#!/usr/bin/perl
 use Compress::Raw::Zlib ();
 use MIME::Base64 qw(decode_base64);
 BEGIN{my%c=(__SLPACK_ENTRIES__);my$x=sub{my$i=Compress::Raw::Zlib::Inflate->new;my$g="";$i->inflate(decode_base64($_[0]),\$g);$g};
@@ -732,7 +736,6 @@ TAIL
 
 sub _loader_text_plain {
     return <<'LOADER';
-#!/usr/bin/perl
 BEGIN{my%c=(__SLPACK_ENTRIES__);my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$lit=$c{$f};my$g=eval$lit;die"slimpack decode $f: $@"if$@;open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;};
 LOADER
 }
@@ -744,6 +747,8 @@ sub _boot_text {
     open my $fh, '<', $script or die "Cannot read boot script $script: $!";
     my $content = do { local $/; <$fh> };
     close $fh;
+    # Remember the script's shebang for the bundle; the minifier strips it.
+    $O{shebang} //= $1 if $content =~ /\A(#![^\n]*)/;
     return perl_switches($O{m}||[], $O{M}||[], []) . $content;
 }
 
@@ -790,6 +795,8 @@ Options (pack and bundle):
                        keeps the bundle a plain text file (~33% bigger payload)
                        that survives git, diff, mail and copy-paste; neither
                        is readable -- for that, use --no-compress
+  --shebang LINE       shebang for the bundle (default: the boot script's
+                       own; without one, #!/usr/bin/env perl)
   --no-inline-plugins  keep Module::Pluggable as a runtime dependency
   --bundle-lib-all     include every .pm under --lib, even if unreferenced
   --include MODULE     also bundle MODULE (repeatable; * and ? are wildcards)
@@ -827,6 +834,7 @@ if (@ARGV && $ARGV[0] =~ /^(?:pack|trace|packlists-for|tree|bundle|minify)$/) {
        inline_plugins => 1, no_minify => 0, bundle_lib_all => 0,
        rename_vars => 1, rename_subs => 1, rewrite => 0, compress => 1,
        binary => undef,   # default: follow compress; --no-binary forces base64
+       shebang => undef,  # default: the boot script's own, else env perl
        rename_modules => 1, rename_exports => 1,
        fatlib_verbatim => 1,
        m => [], M => [], e => [], E => [], include => [], exclude => []);
@@ -846,6 +854,7 @@ if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
         'rewrite!'          => \$O{rewrite},
         'compress!'         => \$O{compress},
         'binary!'           => \$O{binary},
+        'shebang=s'         => \$O{shebang},
         'no-inline-plugins' => sub { $O{inline_plugins} = 0 },
         'bundle-lib-all'    => \$O{bundle_lib_all},
         'include=s@'        => $O{include},
@@ -1051,6 +1060,13 @@ those channels -- checked into a repository and diffed, sent by mail, pasted
 into a terminal.  Neither form makes the sources readable; to inspect or
 debug what a bundle runs, use C<--no-compress> (and C<--no-minify> for the
 verbatim sources).
+
+=item --shebang LINE
+
+The shebang line for the bundle.  The default is the boot script's own
+shebang; a boot script without one (or a C<-e>/C<-E> program) gets
+C<#!/usr/bin/env perl>, which also works on systems without
+C</usr/bin/perl>, such as FreeBSD.  The leading C<#!> may be left out.
 
 =item --no-inline-plugins
 

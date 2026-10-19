@@ -8,6 +8,11 @@ Revision history for App-SlimPacker
       through an in-memory DATA handle; it is no longer left verbatim with a
       warning.
     - Fix: bundling a program with no modules produced a syntax error.
+    - New: the bundle keeps the boot script's shebang line; without one it
+      gets #!/usr/bin/env perl, so bundles run on systems without
+      /usr/bin/perl (e.g. FreeBSD). --shebang LINE overrides it.
+    - Fix: the test suite ran bundles through their shebang and failed on
+      machines without /usr/bin/perl; it now uses the perl running the tests.
 
 0.05  2026-10-19
     - Minifier moved to its own module, App::SlimPacker::Minify.
