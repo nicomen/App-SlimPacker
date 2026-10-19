@@ -116,7 +116,7 @@ slimpack minify --no-rename-vars script.pl    # keep variable names
 slimpack minify --no-rename-subs script.pl    # keep sub/method names
 slimpack minify --rewrite script.pl           # also shorten keywords/operators (opt-in)
 slimpack bundle --no-rename-modules boot.pl   # keep package/class names as-is
-slimpack bundle --rename-exports boot.pl      # also shrink qw() import/export names (opt-in)
+slimpack bundle --no-rename-exports boot.pl   # keep qw() import/export names
 ```
 
 A standalone `minify` script with the same options is installed alongside
@@ -199,7 +199,7 @@ Sub/method renaming is bundle-aware the same way: `bundle` collects one shared
 `name => short` map over the whole dependency graph (via
 `collect_bundle_globals()`, third return value) so every module renames the
 same names to the same shorts; the `minify` mode renames each file
-independently. With `--rename-exports` (off by default) the export/import
+independently. With `--rename-exports` (on by default) the export/import
 protocol is included too: the words in `use Pkg qw(...)`, `our @EXPORT_OK`,
 `can('method')` et al. shrink in step with their `sub` definitions, which is
 only safe because the bundler has seen every module and its strings in one

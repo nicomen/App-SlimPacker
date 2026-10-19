@@ -5,7 +5,7 @@ Revision history for App-SlimPacker
     - New: rename bundled package names (--rename-modules, on by default),
       e.g. App::Foo::UI becomes bk::bl::UI.
     - New: rename subs in import/export lists and can() strings
-      (--rename-exports, off by default).
+      (--rename-exports, on by default).
     - New: --include and --exclude add modules to the bundle or leave them out.
     - Moo programs no longer bundle Moose unless they use it.
     - ALL_CAPS lexicals (my $ROWS) are now renamed too.

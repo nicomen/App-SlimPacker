@@ -732,7 +732,7 @@ Options (pack and bundle):
   --rename-modules / --no-rename-modules  rename bundled module/class names
                        (on by default; keeps each package's leaf component)
   --rename-exports / --no-rename-exports  also rename names in qw() import /
-                       export lists and can()/import() strings (off by default)
+                       export lists and can()/import() strings (on by default)
   --rewrite / --no-rewrite  additionally shorten keywords/operators to
                        equivalent forms (foreach->for, m/->, +=1->++, etc.);
                        experimental, off by default
@@ -751,7 +751,7 @@ Options (minify):
   --rename-vars / --no-rename-vars  rename my variables (on by default)
   --rename-subs / --no-rename-subs  rename sub/method names (on by default)
   --rename-exports / --no-rename-exports  also rename names in qw() import /
-                       export lists and can()/import() strings (off by default)
+                       export lists and can()/import() strings (on by default)
   --rewrite / --no-rewrite  additionally shorten keywords/operators to
                        equivalent forms (foreach->for, m/->, +=1->++, etc.);
                        experimental, off by default
@@ -929,14 +929,13 @@ bundles that do that should be packed with C<--no-rename-modules>.
 
 =item --rename-exports, --no-rename-exports
 
-Off by default.  With C<--rename-subs>, names in the export/import protocol are
+On by default.  With C<--rename-subs>, names in the export/import protocol are
 renamed in step with the sub they refer to: C<use ... qw(foo)>, C<< @EXPORT_OK
 = qw(foo) >>, C<< $o->can('foo') >>, C<< $o->import('foo') >> and the
-corresponding bareword forms.  Because dispatch-by-string (C<< can('foo') >>
-followed by C<< $o->foo >>) is exactly the seam that freezes a name ordinarily,
-turning it on only shrinks bundles whose sub names genuinely round-trip through
-those strings; pragma import arguments (C<use lib 'path'>, C<use parent>, C<use
-constant>) and any non-single-word string are left alone.
+corresponding bareword forms.  Pragma import arguments (C<use lib 'path'>,
+C<use parent>, C<use constant>) and any string that is not a single word are
+left alone.  A program that builds method names from other strings at runtime
+should be packed with C<--no-rename-exports>.
 
 =item --rewrite, --no-rewrite
 
