@@ -5,34 +5,12 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-
-    strategy:
-      matrix:
-        perl: [ '5.32', '5.36', '5.38', '5.40', '5.44' ]
-
-    name: Perl ${{ matrix.perl }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Perl
-        uses: shogo82148/actions-setup-perl@v1
-        with:
-          perl-version: ${{ matrix.perl }}
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libncurses-dev
-
-      - name: Install dependencies
-        run: |
-          cpanm --notest --installdeps .
-
-      - name: Run tests
-        run: |
-          prove -l t/
+  environments:
+    uses: ./.github/workflows/perl-matrix.yml
+    with:
+      # optional test dep: t/bundle.t's real-world Moo bundle test skips
+      # without it
+      extra-modules: Moo
