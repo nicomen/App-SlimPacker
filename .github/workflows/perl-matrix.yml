@@ -125,7 +125,7 @@ jobs:
       - name: Set up Cygwin
         uses: cygwin/cygwin-install-action@v4
         with:
-          packages: perl make gcc-core curl libcrypt-devel
+          packages: perl make gcc-core gcc-g++ curl libcrypt-devel libnsl-devel cygwin-devel
 
       - name: Install dependencies and test
         shell: C:\cygwin\bin\bash.exe --login -o igncr '{0}'
@@ -133,7 +133,11 @@ jobs:
           set -e
           cd "$(cygpath -u "$GITHUB_WORKSPACE")"
           curl -fsSL https://cpanmin.us -o /tmp/cpanm
-          perl /tmp/cpanm --notest --installdeps .
+          perl /tmp/cpanm --notest --installdeps . || {
+            echo '===== cpanm build.log(s) ====='
+            cat "$HOME"/.cpanm/work/*/build.log
+            exit 1
+          }
           mods='${{ inputs.extra-modules }}'
           [ -z "$mods" ] || perl /tmp/cpanm --notest $mods
           perl Makefile.PL
