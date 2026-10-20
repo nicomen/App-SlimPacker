@@ -446,12 +446,17 @@ is `"$^X" "$td/ul"`, '5050', '-M List::Util=sum -e program runs';
 
     # -- unreadable module file under lib (reachable dependency)
     SKIP: {
-        skip 'root reads chmod-0 files', 2 if $> == 0;
         mkpath("$td2/lib/App");
         write_fixture("$td2/lib/App/MyMod.pm", "package App::MyMod;\nuse App::Locked;\n1;\n");
         my $unread = "$td2/lib/App/Locked.pm";
         write_fixture($unread, "package App::Locked;\n1;\n");
         chmod 0000, $unread;
+        # root (and Cygwin administrators) read chmod-0 files anyway; probe
+        if (open my $fh, '<', $unread) {
+            close $fh;
+            chmod 0644, $unread;
+            skip 'chmod 0000 is not enforced for this user', 2;
+        }
         ($out, $rc) = run_cli('-o', "$td2/x", '--lib', "$td2/lib", '--fatlib', "$td/fatlib", "$td/bin/myapp");
         chmod 0644, $unread;
         isnt $rc, 0, 'unreadable reachable module exits nonzero';
