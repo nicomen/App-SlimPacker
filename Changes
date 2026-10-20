@@ -1,6 +1,8 @@
 Revision history for App-SlimPacker
 
 0.08
+    - Fix: require Module::CoreList 3.07; on perls <= 5.16 the core-shipped
+      version has no is_core() and slimpack died with "Undefined subroutine".
     - Fix: names referenced from non-interpolating strings (q[...], '...',
       <<'EOT') are no longer renamed — such strings can be string-eval'd at
       runtime. Bundling Moo broke on perl < 5.22 (Sub::Defer builds deferred

@@ -125,7 +125,7 @@ jobs:
       - name: Set up Cygwin
         uses: cygwin/cygwin-install-action@v4
         with:
-          packages: perl make gcc-core curl
+          packages: perl make gcc-core curl libcrypt-devel
 
       - name: Install dependencies and test
         shell: C:\cygwin\bin\bash.exe --login -o igncr '{0}'

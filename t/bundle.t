@@ -668,9 +668,9 @@ sub greet {
 package main;
 print MyGreeter->new->greet;
 # report every module loaded from outside the bundle
-# AutoLoader index/split files (auto/**/*.ix, *.al) appear in %INC on old
-# perls (e.g. Compress::Raw::Zlib on 5.18); they are not modules.
-END { print "INC $_ $INC{$_}\n" for grep { defined $INC{$_} && !ref $INC{$_} && $INC{$_} !~ m{^(?:/loader/|\(eval )} && !m{\.(?:ix|al)\z} } sort keys %INC }
+# only .pm entries are modules: old perls also put AutoLoader files
+# (auto/**/*.ix, *.al) and Config data (Config_git.pl) into %INC
+END { print "INC $_ $INC{$_}\n" for grep { defined $INC{$_} && !ref $INC{$_} && $INC{$_} !~ m{^(?:/loader/|\(eval )} && m{\.pm\z} } sort keys %INC }
 EOF
     my $is_core = sub {
         (my $mod = shift) =~ s{/}{::}g;
