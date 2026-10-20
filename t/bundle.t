@@ -234,6 +234,23 @@ DL
     like file_content("$td/lonely_sb"), qr{^#!/opt/perl/bin/perl -w\n},
         '--shebang overrides the bundle shebang (#! added)';
 
+    # -- the Sub::Defer pattern: a q[...] template string-eval'd at runtime,
+    #    closing over a file lexical, a sub and the package name.  None of the
+    #    rename passes may touch names referenced from such a string.
+    write_fixture("$td/lib/App/Evalish.pm", <<'EV');
+package App::Evalish;
+use strict; use warnings;
+my $undeferred;
+my $template = q[ package App::Evalish; $undeferred ||= boost(); $undeferred ];
+sub boost { 41 }
+sub run { my $v = eval $template; die $@ if $@; $v + 1 }
+1;
+EV
+    write_fixture("$td/bin/evapp", "use lib 'lib';\nuse App::Evalish;\nprint App::Evalish::run(), \"\\n\";\n");
+    ($out, $rc) = run_cli('--rename-modules', '-o', "$td/evapp_bundled", '--lib', "$td/lib", "$td/bin/evapp");
+    is $rc, 0, 'string-eval template build exits 0';
+    is `"$^X" "$td/evapp_bundled"`, "42\n", 'q[...] template bundle runs (lexical, sub and package all frozen)';
+
     # -- pack_string endings under a real bundle: quote-rich module must land
     #    in a q<delim> literal, backslash module in an escaped single-quote,
     #    and both must still run against the embedded copies.
@@ -397,7 +414,7 @@ is `"$^X" "$td/ul"`, '5050', '-M List::Util=sum -e program runs';
     # -- -E enables features
     ($out, $rc) = run_cli('-o', "$td/sayb", '--no-compress', '-E', 'say "bye";');
     is $rc, 0, '-E program builds';
-    like file_content("$td/sayb"), qr/use feature qw\(:all\);\s*say "bye";/, '-E prepends feature pragma';
+    like file_content("$td/sayb"), qr/feature->import\(':all'\).*?say "bye";/s, '-E prepends feature pragma';
     is `"$^X" "$td/sayb"`, "bye\n", '-E program runs';
 
     # -- multiple -m

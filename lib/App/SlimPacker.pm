@@ -29,7 +29,9 @@ sub perl_switches {
     my @out;
     for my $arg (@$m) { push @out, _use_line($arg, 0) }
     for my $arg (@$M) { push @out, _use_line($arg, 1) }
-    if (@$E) { push @out, 'use feature qw(:all);' }
+    # perl -E enables all features; the ':all' bundle only exists from perl
+    # 5.16, so fall back to ':5.10' (say/state/switch) on older perls.
+    if (@$E) { push @out, q{BEGIN{require feature;eval{feature->import(':all');1}or feature->import(':5.10')}} }
     if (@$e || @$E) { push @out, join("\n", @$e, @$E) }
     return join("\n", @out) . "\n";
 }
