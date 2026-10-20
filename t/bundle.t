@@ -445,7 +445,8 @@ is `"$^X" "$td/ul"`, '5050', '-M List::Util=sum -e program runs';
     like $out, qr/Cannot write/, 'reports unwritable output';
 
     # -- unreadable module file under lib (reachable dependency)
-    {
+    SKIP: {
+        skip 'root reads chmod-0 files', 2 if $> == 0;
         mkpath("$td2/lib/App");
         write_fixture("$td2/lib/App/MyMod.pm", "package App::MyMod;\nuse App::Locked;\n1;\n");
         my $unread = "$td2/lib/App/Locked.pm";
@@ -667,7 +668,9 @@ sub greet {
 package main;
 print MyGreeter->new->greet;
 # report every module loaded from outside the bundle
-END { print "INC $_ $INC{$_}\n" for grep { defined $INC{$_} && !ref $INC{$_} && $INC{$_} !~ m{^(?:/loader/|\(eval )} } sort keys %INC }
+# AutoLoader index/split files (auto/**/*.ix, *.al) appear in %INC on old
+# perls (e.g. Compress::Raw::Zlib on 5.18); they are not modules.
+END { print "INC $_ $INC{$_}\n" for grep { defined $INC{$_} && !ref $INC{$_} && $INC{$_} !~ m{^(?:/loader/|\(eval )} && !m{\.(?:ix|al)\z} } sort keys %INC }
 EOF
     my $is_core = sub {
         (my $mod = shift) =~ s{/}{::}g;
