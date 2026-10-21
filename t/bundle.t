@@ -243,7 +243,9 @@ use strict; use warnings;
 my $undeferred;
 my $template = q[ package App::Evalish; $undeferred ||= boost(); $undeferred ];
 sub boost { 41 }
-sub run { my $v = eval $template; die $@ if $@; $v + 1 }
+# run() must mention $undeferred, or perls <= 5.18 don't close over it and
+# the eval warns "Variable $undeferred is not available"
+sub run { my $v = eval $template; die $@ if $@; die 'stale' unless $v == $undeferred; $v + 1 }
 1;
 EV
     write_fixture("$td/bin/evapp", "use lib 'lib';\nuse App::Evalish;\nprint App::Evalish::run(), \"\\n\";\n");
