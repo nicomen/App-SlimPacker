@@ -1,6 +1,6 @@
 Revision history for App-SlimPacker
 
-0.08
+0.08  2026-10-21
     - Fix: require Module::CoreList 3.07; on perls <= 5.16 the core-shipped
       version has no is_core() and slimpack died with "Undefined subroutine".
     - Fix: names referenced from non-interpolating strings (q[...], '...',

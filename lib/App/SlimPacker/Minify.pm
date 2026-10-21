@@ -4,7 +4,7 @@ use warnings;
 use PPI;
 use Scalar::Util 'refaddr';
 use Exporter 'import';
-our $VERSION = '0.07';
+our $VERSION = '0.08';
 our @EXPORT_OK = qw(
     process process_deps minify_file name_gen needs_space
     module_deps collect_bundle_globals
