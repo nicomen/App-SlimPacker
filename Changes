@@ -1,6 +1,6 @@
 Revision history for App-SlimPacker
 
-Unreleased
+0.09  2026-11-27
     - Fix: slimpack exits with an error, and writes nothing, when the
       script does not compile. It used to write an incomplete bundle and
       exit 0, e.g. when a module the script uses was not installed.
