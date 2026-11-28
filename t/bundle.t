@@ -692,8 +692,8 @@ EOF
     };
 
     # copy exactly the non-core modules the program loads into the fatlib
-    my @loaded = map { /^INC (\S+) (\S+)$/ ? [$1, $2] : () }
-        `'$^X' '$tdm/hello.pl'`;
+    my $harvest = join ' ', shq($^X), shq("$tdm/hello.pl");
+    my @loaded = map { /^INC (\S+) (\S+)$/ ? [$1, $2] : () } `$harvest`;
     for my $m (grep { !$is_core->($_->[0]) } @loaded) {
         my ($rel, $from) = @$m;
         (my $dir = "$tdm/fatlib/$rel") =~ s{/[^/]+\z}{};
@@ -708,7 +708,8 @@ EOF
         # run without PERL5LIB, so only the bundle and core perl can be found
         local $ENV{PERL5LIB};
         local $ENV{PERL5OPT};
-        my @run = `'$^X' '$tdm/hello-packed' 2>&1`;
+        my $packed = join ' ', shq($^X), shq("$tdm/hello-packed");
+        my @run = `$packed 2>&1`;
         is $run[0], "Hello, world!\n", "Moo bundle runs ($rename)"
             or diag @run;
         my @outside = grep { !$is_core->($_) }
@@ -726,7 +727,8 @@ EOF
         'Moo pack leaves out Moo::HandleMoose and Moose';
     local $ENV{PERL5LIB};
     local $ENV{PERL5OPT};
-    my @run = `'$^X' '$tdm/hello-pack' 2>&1`;
+    my $pack_cmd = join ' ', shq($^X), shq("$tdm/hello-pack");
+    my @run = `$pack_cmd 2>&1`;
     is $run[0], "Hello, world!\n", 'Moo pack runs' or diag @run;
 }
 
