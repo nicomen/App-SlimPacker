@@ -4,6 +4,7 @@ use warnings;
 use Test::More;
 use FindBin;
 use Cwd ();
+use Config ();
 use File::Temp qw(tempdir);
 use File::Path qw(mkpath);
 
@@ -117,7 +118,10 @@ QBOOT
     ($out, $rc) = run_cli('-o', "$td/myapp_bundled", '--lib', "$td/lib", "$td/bin/myapp");
     is $rc, 0, 'build script exits 0';
     ok -f "$td/myapp_bundled", 'output file created';
-    ok -x "$td/myapp_bundled", 'output file is executable';
+    SKIP: {
+        skip 'the executable bit means nothing on Windows', 1 if $^O eq 'MSWin32';
+        ok -x "$td/myapp_bundled", 'output file is executable';
+    }
     $c = file_content("$td/myapp_bundled");
     like $c, qr/^#!\/usr\/bin\/perl\n/, 'shebang first line';
     like $c, qr/SlimPacked::/, 'lazy @INC hook emitted';
@@ -292,7 +296,7 @@ EV
     write_fixture("$td/bin/eed", "use App::Extra::NoPacklist;\nprint App::Extra::NoPacklist->msg, \"\\n\";\n");
     {
         my $old_p5l = $ENV{PERL5LIB};
-        local $ENV{PERL5LIB} = join(':', $xp, ($old_p5l // ()));
+        local $ENV{PERL5LIB} = join($Config::Config{path_sep}, $xp, ($old_p5l // ()));
         ($out, $rc) = run_cli('--lib', "$td/lib", '--fatlib', "$td/fatlib", '-o', "$td/eed_bundled", "$td/bin/eed");
         is $rc, 0, 'unpacklisted-module build exits 0';
         $c = file_content("$td/eed_bundled");
@@ -328,7 +332,7 @@ EV
     write_fixture("$td/deepinc/Deep/Pkg/Sub.pm", "package Deep::Pkg::Sub;\nsub nested { 'nested' }\n1;\n");
     write_fixture("$td/bin/deepboot", "use Deep::Pkg;\nuse Deep::Pkg::Sub;\nprint Deep::Pkg::greeting() . q{ } . Deep::Pkg::Sub::nested() . qq{\\n};\n");
     my $old_p5l3 = $ENV{PERL5LIB};
-    local $ENV{PERL5LIB} = join(':', "$td/deepinc", ($old_p5l3 // ()));
+    local $ENV{PERL5LIB} = join($Config::Config{path_sep}, "$td/deepinc", ($old_p5l3 // ()));
     ($out, $rc) = run_cli('--lib', "$td/lib", '--fatlib', "$td/fatlib", '-o', "$td/deep_bundled", "$td/bin/deepboot");
     is $rc, 0, 'deep-nested build exits 0';
     diag $out if $rc;

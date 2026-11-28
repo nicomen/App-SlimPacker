@@ -100,7 +100,7 @@ my ($td, $out, $rc);
     write_fixture("$fixture/auto/Fake/Mod/.packlist", "$fixture/Fake/Mod.pm\n");
     write_fixture("$fixture/Fake/None.pm", "package Fake::None;\n1;\n");
     {
-        local $ENV{PERL5LIB} = join(':', $fixture, ($ENV{PERL5LIB} // ()));
+        local $ENV{PERL5LIB} = join($Config::Config{path_sep}, $fixture, ($ENV{PERL5LIB} // ()));
         ($out, $rc) = run('packlists-for', 'Fake::Mod');
         is $rc, 0, 'packlists-for exits 0 (bare module name)';
         unlike $out, qr/Failed to load/, 'bare module name normalised, no load failure';
