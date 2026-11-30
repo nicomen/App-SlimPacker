@@ -3,6 +3,7 @@ name: Test
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -14,3 +15,10 @@ jobs:
       # optional test dep: t/bundle.t's real-world Moo bundle test skips
       # without it
       extra-modules: Moo
+
+  # upload to CPAN from a v* tag, only once every test job above has passed
+  release:
+    needs: environments
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    secrets: inherit
