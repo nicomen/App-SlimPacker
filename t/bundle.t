@@ -680,10 +680,11 @@ sub greet {
 
 package main;
 print MyGreeter->new->greet;
-# report every module loaded from outside the bundle
+# report every module loaded from outside the bundle (classes defined in
+# the program itself point at the bundle)
 # only .pm entries are modules: old perls also put AutoLoader files
 # (auto/**/*.ix, *.al) and Config data (Config_git.pl) into %INC
-END { print "INC $_ $INC{$_}\n" for grep { defined $INC{$_} && !ref $INC{$_} && $INC{$_} !~ m{^(?:/loader/|\(eval )} && m{\.pm\z} } sort keys %INC }
+END { print "INC $_ $INC{$_}\n" for grep { defined $INC{$_} && !ref $INC{$_} && $INC{$_} !~ m{^(?:/loader/|\(eval )} && $INC{$_} ne $0 && m{\.pm\z} } sort keys %INC }
 EOF
     my $is_core = sub {
         (my $mod = shift) =~ s{/}{::}g;
@@ -906,6 +907,7 @@ RES
 use App::Res::Reader;
 print App::Res::Reader::read_it(), "\n";
 print App::Res::Reader::file(), "\n";
+print __FILE__, "\n";
 BOOT
     for my $opts (['--rename-modules'], ['--no-rename-modules'],
                   ['--rename-modules', '--no-compress']) {
@@ -913,8 +915,8 @@ BOOT
             '--lib', "$tdf/lib", '--fatlib', "$tdf/fatlib", "$tdf/boot.pl");
         is $rc, 0, "resource bundle builds (@$opts)" or diag $out;
         my $run = join ' ', shq($^X), shq("$tdf/out/packed");
-        is join('', `$run 2>&1`), "from beside\n$tdf/out/App/Res/Reader.pm\n",
-            "__FILE__ is the original path next to the bundle (@$opts)";
+        is join('', `$run 2>&1`), "from beside\n$tdf/out/App/Res/Reader.pm\n$tdf/out/packed\n",
+            "__FILE__ is the original path next to the bundle, and the bundle in the boot program (@$opts)";
     }
 }
 

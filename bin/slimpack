@@ -789,7 +789,7 @@ my$m;BEGIN{my%c=(__SLPACK_ENTRIES__);my$x=sub{my$i=Compress::Raw::Zlib::Inflate-
 HEAD_BASE64
     chomp $head;
     return $head . <<'TAIL';
-__SLPACK_LINE__my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$b=$c{$f};my$g=$l->($f).$x->($b);open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;if(defined(my$D=$c{'__DATA__'})){if(defined fileno*main::DATA){warn"slimpack: main::DATA already open; leaving it\n"}else{my$v=$x->($D);open my$h,'<',\$v or die"slimpack DATA: $!";*main::DATA=$h}}if(defined(my$j=delete$c{'__MAIN__'})){$m=$x->($j)}};if(defined$m){eval$m;die$@ if$@}
+__SLPACK_LINE__my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$b=$c{$f};my$g=$l->($f).$x->($b);open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;if(defined(my$D=$c{'__DATA__'})){if(defined fileno*main::DATA){warn"slimpack: main::DATA already open; leaving it\n"}else{my$v=$x->($D);open my$h,'<',\$v or die"slimpack DATA: $!";*main::DATA=$h}}if(defined(my$j=delete$c{'__MAIN__'})){$m=$w->(__FILE__).$x->($j)}};if(defined$m){eval$m;die$@ if$@}
 TAIL
 }
 
@@ -805,7 +805,8 @@ LOADER
 # so modules that read files beside themselves look in a real place.
 # Renamed modules that use __FILE__ get their original path from %o.  A
 # bundle path with a quote or newline can't go in a #line directive, so it
-# gets none.
+# gets none.  The compressed loader gives the boot program the bundle's own
+# path with $w, so its errors name the bundle instead of "(eval 6)".
 sub _loader_line {
     my ($orig) = @_;
     my $o = join ',', map { perlstring($_) . '=>' . perlstring($orig->{$_}) }
@@ -1203,7 +1204,8 @@ Same as C<-e>, but enables all features (like perl C<-E>).
 
 A bundled module that uses C<__FILE__> sees its original path below the
 bundle's directory: in F<bin/app>, Mojo::Util's C<__FILE__> is
-F<bin/Mojo/Util.pm>.
+F<bin/Mojo/Util.pm>.  The script's own C<__FILE__> is the bundle, so its
+errors name F<bin/app>.
 
 slimpack does not bundle the data files a module reads from beside itself.
 Copy them next to the bundle in the same layout, for example
