@@ -5,6 +5,9 @@ Unreleased
       renamed. A bundled module defining croak or canonpath broke every
       Carp::croak and File::Spec->canonpath call in the bundle; bundles
       using Path::Tiny or Mojo did not run at all.
+    - Fix: package variables read inside regexes, or from another package,
+      kept their old name while their declaration was renamed. Bundling
+      Module::Runtime broke every module-name check (and with it Moo).
 
 0.10  2026-12-01
     - Fix: bundles built on Windows now contain their modules; --lib and

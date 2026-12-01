@@ -444,26 +444,23 @@ sub _minify_doc {
             do { $short = name_gen($counter++) } while $KEEP{$short} || $reserved->{$short};
             $rename{$name} = $short;
         }
-        # Pass 1d: rewrite interpolated variable names inside strings so they
-        # keep agreeing with the renames applied to symbols in Pass 2.
-        _rewrite_names_in_strings($doc, \%rename, $gmap, $glex, $mods)
-            if $rename_vars || $gmap || ($mods && $mods->{pkgs});
-        # Pass 1d': rewrite variables interpolated inside regex pattern /
-        # replacement text (m/.../, s/.../.../, qr(...)) the same way, so a
-        # qr/\Q$query\E/i built from a now-short lexical still matches what the
-        # code references, and bundle globals ($gmap) interpolated in patterns
-        # follow their renames too.  Code regions ((?{ ... }), s///e
-        # replacements) are exempted in Pass 1a and never touched here.
-        _rewrite_names_in_regexes($doc, \%rename, $gmap, $glex, $mods);
     }
-    # Module-prefix rewrite only (no variable renames): when variable
-    # renaming is off but namespaces move, interpolated fully-qualified
-    # globals in strings ("$App::Saisons::VERSION") and readlines must still
-    # follow the module rename.  Without rename_vars no my-variable map is
-    # built, so this can never per-token-rename a scalar.
-    if (!$rename_vars && $mods && $mods->{pkgs}) {
-        _rewrite_names_in_strings($doc, {}, undef, undef, $mods);
-    }
+    # Pass 1d: rewrite interpolated variable names inside strings so they
+    # keep agreeing with the renames applied to symbols in Pass 2.  This runs
+    # even when this file's own variables are not renamed (rename_vars off,
+    # fatlib_verbatim): Pass 2 still applies the bundle map ($gmap) to the
+    # symbols, so interpolated reads must follow or a renamed `our`
+    # declaration leaves them reading an empty variable.
+    _rewrite_names_in_strings($doc, \%rename, $gmap, $glex, $mods)
+        if %rename || ($gmap && %$gmap) || ($mods && $mods->{pkgs});
+    # Pass 1d': rewrite variables interpolated inside regex pattern /
+    # replacement text (m/.../, s/.../.../, qr(...)) the same way, so a
+    # qr/\Q$query\E/i built from a now-short lexical still matches what the
+    # code references, and bundle globals ($gmap) interpolated in patterns
+    # follow their renames too.  Code regions ((?{ ... }), s///e
+    # replacements) are exempted in Pass 1a and never touched here.
+    _rewrite_names_in_regexes($doc, \%rename, $gmap, $glex, $mods)
+        if %rename || ($gmap && %$gmap);
 
     my %submap;        # method/sub name -> short name
     %submap = %{ _build_sub_map($doc, $gs, $rename_subs, $rename_exports) };
@@ -1421,15 +1418,34 @@ sub _rewrite_regex_text {
                 }
                 my $ws = $i;
                 while ($i < $n && substr($s, $i, 1) =~ /[A-Za-z0-9_]/) { $i++ }
+                # Qualified reads ($Pkg::name) follow their package's bundle
+                # renames exactly like the symbol pass does.
+                while (substr($s, $i, 2) eq '::'
+                    && substr($s, $i + 2, 1) =~ /[A-Za-z_]/) {
+                    $i += 2;
+                    $i++ while $i < $n && substr($s, $i, 1) =~ /[A-Za-z0-9_]/;
+                }
                 my $w = substr($s, $ws, $i - $ws);
                 $i++ if $braced && substr($s, $i, 1) eq '}';
-                if (length $w) {
-                    my $nn = _string_new_name($pkg, $gmap, $glex, $rename, $w, $mods);
-                    if (defined $nn && $nn ne $w) {
-                        $d .= $sig . ($braced ? '{' : '') . $nn . ($braced ? '}' : '');
-                    } else {
-                        $d .= substr($s, $start, $i - $start);
+                my $nn;
+                if ($w =~ /^(.*)::([^:]+)$/) {
+                    # Qualified read: keep the qualifier (following the module
+                    # rename) and rename the base like the symbol pass does.
+                    my ($qual, $base) = ($1, $2);
+                    my $rq = ($mods && $mods->{pkgs})
+                        ? rename_module_name($qual, $mods) : $qual;
+                    my $short;
+                    for my $k ($qual, $rq) {
+                        $short = $gmap->{$k}{$base}, last
+                            if $gmap && exists $gmap->{$k} && $gmap->{$k}{$base};
                     }
+                    if (defined $short)   { $nn = "${rq}::$short" }
+                    elsif ($rq ne $qual)  { $nn = "${rq}::$base" }
+                } elsif (length $w) {
+                    $nn = _string_new_name($pkg, $gmap, $glex, $rename, $w, $mods);
+                }
+                if (defined $nn && $nn ne $w) {
+                    $d .= $sig . ($braced ? '{' : '') . $nn . ($braced ? '}' : '');
                 } else {
                     $d .= substr($s, $start, $i - $start);
                 }

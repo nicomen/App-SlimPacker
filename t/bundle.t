@@ -810,4 +810,34 @@ BOOT
         'names shared with non-bundled code keep working';
 }
 
+# ── a package global read through regex interpolation, in its own module and
+#    qualified from the boot program.  Fatlib modules are verbatim by default,
+#    which used to rename the `our` declaration but skip the interpolated
+#    reads (Module::Runtime's $module_name_rx made every Moo bundle fail).
+{
+    my $tdr = tempdir(CLEANUP => 1);
+    mkpath(["$tdr/lib", "$tdr/fatlib/App"]);
+    write_fixture("$tdr/fatlib/App/RxC.pm", <<'RXC');
+package App::RxC;
+use strict; use warnings;
+our $name_rx = qr/[A-Z_a-z]\w*/;
+sub check { return $_[0] =~ /\A$name_rx\z/ ? "yes" : "no" }
+1;
+RXC
+    write_fixture("$tdr/boot.pl", <<'BOOT');
+use App::RxC;
+my $anchored = qr/\A$App::RxC::name_rx\z/;
+print App::RxC::check("Hello"), " ", App::RxC::check("9x"), " ",
+      ("World" =~ $anchored ? "qual-ok" : "qual-bad"), "\n";
+BOOT
+    for my $rename ('--rename-modules', '--no-rename-modules') {
+        my ($out, $rc) = run_cli($rename, '--no-compress', '-o', "$tdr/packed",
+            '--lib', "$tdr/lib", '--fatlib', "$tdr/fatlib", "$tdr/boot.pl");
+        is $rc, 0, "rx bundle builds ($rename)" or diag $out;
+        my $run = join ' ', shq($^X), shq("$tdr/packed");
+        is join('', `$run 2>&1`), "yes no qual-ok\n",
+            "regex reads follow the global rename ($rename)";
+    }
+}
+
 done_testing;

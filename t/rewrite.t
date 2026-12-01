@@ -493,6 +493,47 @@ sub is_module_spec { $_[1] =~ /\A$sub_module_spec_rx\z/o }
     ok exists $subs->{squeakish}, 'qw() import from a bundled module stays renameable';
 }
 
+# ── a package global read through regex interpolation when only the bundle
+#    map renames this file (rename_vars => 0 is the fatlib_verbatim shape):
+#    the declaration follows the map, so the read must too.
+{
+    my $src = q{package App::Rx;
+our $name_rx = qr/[A-Z_a-z]\w*/;
+sub check { return $_[0] =~ /\A$name_rx\z/ ? "yes" : "no" }
+1;};
+    my ($gmap, $glex) = collect_bundle_globals($src);
+    my $short = $gmap->{'App::Rx'}{name_rx};
+    ok $short, 'bundle map renames the package global';
+    my $out = process($src, rename_vars => 0,
+        global_rename_vars => $gmap, global_lexicals => $glex);
+    like $out, qr/our\$\Q$short\E=qr/, 'declaration follows the bundle map';
+    like $out, qr/\\A\$\Q$short\E\\z/, 'regex read follows it in step';
+    eval $out;
+    is $@, '', 'rewritten module compiles' or diag $out;
+    is App::Rx::check('Hello'), 'yes', 'match still works';
+    is App::Rx::check('9x'),    'no',  'non-match still works';
+}
+
+# ── a qualified package-global read inside qr// in another module keeps its
+#    (possibly renamed) qualifier and follows the base rename.
+{
+    my @src = (
+        q{package App::Rx2; our $name_rx = qr/[A-Z_a-z]\w*/; 1;},
+        q{package App::User2; my $anch = qr/\A$App::Rx2::name_rx\z/; sub ok_name { return $_[0] =~ $anch ? "y" : "n" } 1;},
+    );
+    my ($gmap, $glex) = collect_bundle_globals(@src);
+    my $short = $gmap->{'App::Rx2'}{name_rx};
+    my $o1 = process($src[0], rename_vars => 1,
+        global_rename_vars => $gmap, global_lexicals => $glex);
+    my $o2 = process($src[1], rename_vars => 1,
+        global_rename_vars => $gmap, global_lexicals => $glex);
+    like $o2, qr/\$App::Rx2::\Q$short\E/, 'qualified read in qr// follows the rename';
+    eval "$o1\n$o2";
+    is $@, '', 'rewritten modules compile' or diag "$o1\n$o2";
+    is App::User2::ok_name('World'), 'y', 'cross-package match still works';
+    is App::User2::ok_name('9'),     'n', 'cross-package non-match still works';
+}
+
 # `$self` / `$class` / `$file` are ordinary my-lexicals in classic OO code and
 # rename like any other variable (`my $self = shift` etc.).  They are only
 # special under Perl's 5.38+ `class` feature, where `self` is an implicit (never
