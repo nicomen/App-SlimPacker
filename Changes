@@ -12,6 +12,8 @@ Unreleased
     - Fix: package variables read inside regexes, or from another package,
       kept their old name while their declaration was renamed. Bundling
       Module::Runtime broke every module-name check (and with it Moo).
+    - Fix: --include bundles a module the building perl counts as core, so
+      an older target perl still gets it (e.g. --include Term::Table).
 
 0.10  2026-12-01
     - Fix: bundles built on Windows now contain their modules; --lib and

@@ -822,6 +822,25 @@ BOOT
         'no-rename-subs bundle runs';
 }
 
+# ── --include bundles a module even when the building perl counts it as core
+#    (an older target perl may lack it).
+{
+    my $tdi = tempdir(CLEANUP => 1);
+    mkpath(["$tdi/lib", "$tdi/fatlib"]);
+    write_fixture("$tdi/boot.pl", <<'BOOT');
+use Text::Wrap ();
+print Text::Wrap::wrap("", "", "hello world"), "\n";
+BOOT
+    my ($out, $rc) = run_cli('--no-compress', '--include', 'Text::Wrap',
+        '-o', "$tdi/packed",
+        '--lib', "$tdi/lib", '--fatlib', "$tdi/fatlib", "$tdi/boot.pl");
+    is $rc, 0, '--include core bundle builds' or diag $out;
+    like file_content("$tdi/packed"), qr/"Text\/Wrap\.pm"=>/,
+        '--include bundles a core module';
+    my $run = join ' ', shq($^X), shq("$tdi/packed");
+    is join('', `$run 2>&1`), "hello world\n", '--include core bundle runs';
+}
+
 # ── a package global read through regex interpolation, in its own module and
 #    qualified from the boot program.  Fatlib modules are verbatim by default,
 #    which used to rename the `our` declaration but skip the interpolated
