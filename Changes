@@ -14,6 +14,8 @@ Unreleased
       Module::Runtime broke every module-name check (and with it Moo).
     - Fix: --include bundles a module the building perl counts as core, so
       an older target perl still gets it (e.g. --include Term::Table).
+    - Fix: require PPI 1.277; older PPI mis-parses a constant following a
+      ternary `?`, leaving glob-installed constants broken after renaming.
 
 0.10  2026-12-01
     - Fix: bundles built on Windows now contain their modules; --lib and
