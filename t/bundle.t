@@ -767,4 +767,47 @@ EOF
         '--exclude with a wildcard';
 }
 
+# ── sub names shared with code outside the bundle.  A bundled module defining
+#    croak or canonpath must not drag Carp::croak, File::Spec->canonpath or a
+#    qw() import from a non-bundled module through the rename.
+{
+    my $tdc = tempdir(CLEANUP => 1);
+    mkpath(["$tdc/lib/App", "$tdc/fatlib"]);
+    write_fixture("$tdc/lib/App/Collide.pm", <<'COLLIDE');
+package App::Collide;
+use strict; use warnings;
+use Carp ();
+use Carp qw(confess);
+# the same names as Carp::croak and File::Spec->canonpath
+sub croak     { return "local-croak" }
+sub canonpath { return "local-canon" }
+sub via_carp   { Carp::croak("kaboom") }
+sub via_spec   { require File::Spec; return File::Spec->canonpath("a//b") }
+sub via_import { confess "pow" }
+1;
+COLLIDE
+    write_fixture("$tdc/boot.pl", <<'BOOT');
+use lib 'lib';
+use App::Collide;
+print App::Collide::croak(), " ", App::Collide::canonpath(), "\n";
+eval { App::Collide::via_carp() };   print(($@ =~ /kaboom/ ? "carp-ok" : "carp-bad: $@"), "\n");
+print App::Collide::via_spec(), "\n";
+eval { App::Collide::via_import() }; print(($@ =~ /pow/ ? "confess-ok" : "confess-bad: $@"), "\n");
+BOOT
+    my ($out, $rc) = run_cli('--rename-modules', '--no-compress',
+        '-o', "$tdc/packed",
+        '--lib', "$tdc/lib", '--fatlib', "$tdc/fatlib", "$tdc/boot.pl");
+    is $rc, 0, 'collision bundle builds' or diag $out;
+    my $c = file_content("$tdc/packed");
+    like $c, qr/Carp::croak/,           'Carp::croak call kept verbatim';
+    like $c, qr/File::Spec->canonpath/, 'File::Spec->canonpath kept verbatim';
+    unlike $c, qr/sub via_carp\{/,      'locally resolved sub still renamed';
+    require File::Spec;
+    my $canon = File::Spec->canonpath('a//b');
+    my $run = join ' ', shq($^X), shq("$tdc/packed");
+    is join('', `$run 2>&1`),
+        "local-croak local-canon\ncarp-ok\n$canon\nconfess-ok\n",
+        'names shared with non-bundled code keep working';
+}
+
 done_testing;

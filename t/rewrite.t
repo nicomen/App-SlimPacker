@@ -468,6 +468,31 @@ sub is_module_spec { $_[1] =~ /\A$sub_module_spec_rx\z/o }
     unlike $out, qr/module_name_rx|sub_module_spec_rx/, 'no original global name left';
 }
 
+# ── bundle sub map: a name whose references resolve outside the bundle is
+#    frozen.  Term::ReadKey defines its own croak and goto-es &Carp::croak;
+#    Path::Tiny defines canonpath and calls File::Spec->canonpath.
+{
+    my @src = (
+        q{package App::Keys; sub croak { die "mine\n" } sub canonpath { "mine" } 1;},
+        q{package App::User; sub a1 { Carp::croak("pow") } sub a2 { File::Spec->canonpath("x//y") } sub a3 { goto &Carp::croak } 1;},
+    );
+    my (undef, undef, $subs) = collect_bundle_globals(@src);
+    ok !exists $subs->{croak},     'qualified call into a non-bundled package freezes the name';
+    ok !exists $subs->{canonpath}, 'method on a non-bundled literal class freezes the name';
+}
+
+# ── bundle sub map: a qw() import freezes the name when the exporting module
+#    is outside the bundle, and stays renameable when it is inside.
+{
+    my @src = (
+        q{package App::Keys; sub croak { die "mine\n" } sub squeakish { 42 } our @EXPORT_OK = qw(squeakish); 1;},
+        q{package App::User; use Carp qw(croak); use App::Keys qw(squeakish); sub b1 { croak "pow" } sub b2 { squeakish() } 1;},
+    );
+    my (undef, undef, $subs) = collect_bundle_globals(@src, { rename_exports => 1 });
+    ok !exists $subs->{croak},    'qw() import from a non-bundled module freezes the name';
+    ok exists $subs->{squeakish}, 'qw() import from a bundled module stays renameable';
+}
+
 # `$self` / `$class` / `$file` are ordinary my-lexicals in classic OO code and
 # rename like any other variable (`my $self = shift` etc.).  They are only
 # special under Perl's 5.38+ `class` feature, where `self` is an implicit (never

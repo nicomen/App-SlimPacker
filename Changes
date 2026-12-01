@@ -1,5 +1,11 @@
 Revision history for App-SlimPacker
 
+Unreleased
+    - Fix: sub names shared with code outside the bundle are no longer
+      renamed. A bundled module defining croak or canonpath broke every
+      Carp::croak and File::Spec->canonpath call in the bundle; bundles
+      using Path::Tiny or Mojo did not run at all.
+
 0.10  2026-12-01
     - Fix: bundles built on Windows now contain their modules; --lib and
       --fatlib paths with backslashes left every dependency unresolved and

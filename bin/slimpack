@@ -1011,7 +1011,11 @@ bundle shrinks further than variable renaming alone reaches.  Names are kept
 verbatim when Perl dispatches or reads them by name: keywords and builtins,
 magic methods (C<new>, C<DESTROY>, C<AUTOLOAD>, C<import>, C<can>, C<isa>,
 C<tie> methods, serialization hooks), string arguments to C<< ->can(...) >>
-and friends, hashed-deref keys and label/goto targets.
+and friends, hashed-deref keys and label/goto targets.  A name is also kept
+when any reference to it resolves outside the bundle: a qualified call or
+method on a non-bundled package (C<Carp::croak>, C<< File::Spec->canonpath >>),
+an import from a non-bundled module, or an unqualified call in a package that
+neither defines nor imports it from inside the bundle.
 Variable-method dispatch C<< $obj->$name >> is unchanged, but a method that is
 only invoked through C<$obj->can('method')> plus a string would stop matching
 after the rename; such modules should be packed with C<--no-rename-subs>.
