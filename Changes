@@ -1,6 +1,6 @@
 Revision history for App-SlimPacker
 
-Unreleased
+0.10  2026-12-01
     - Fix: bundles built on Windows now contain their modules; --lib and
       --fatlib paths with backslashes left every dependency unresolved and
       only the boot program was packed.
