@@ -1,5 +1,9 @@
 Revision history for App-SlimPacker
 
+0.12
+    - Fix: --no-compress bundles ran each module's code in a string eval,
+      so __FILE__ was "(eval 1)" inside bundled modules.
+
 0.11  2026-12-01
     - Fix: sub names shared with code outside the bundle are no longer
       renamed. A bundled module defining croak or canonpath broke every

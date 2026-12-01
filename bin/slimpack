@@ -783,7 +783,7 @@ TAIL
 
 sub _loader_text_plain {
     return <<'LOADER';
-BEGIN{my%c=(__SLPACK_ENTRIES__);my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$lit=$c{$f};my$g=eval$lit;die"slimpack decode $f: $@"if$@;open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;};
+BEGIN{my%c=(__SLPACK_ENTRIES__);my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless defined(my$g=$c{$f});open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;};
 LOADER
 }
 sub _boot_text {
