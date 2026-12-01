@@ -808,6 +808,18 @@ BOOT
     is join('', `$run 2>&1`),
         "local-croak local-canon\ncarp-ok\n$canon\nconfess-ok\n",
         'names shared with non-bundled code keep working';
+
+    # --no-rename-subs really turns the sub rename off when bundling
+    ($out, $rc) = run_cli('--rename-modules', '--no-rename-subs',
+        '--no-compress', '-o', "$tdc/nrs",
+        '--lib', "$tdc/lib", '--fatlib', "$tdc/fatlib", "$tdc/boot.pl");
+    is $rc, 0, 'no-rename-subs bundle builds' or diag $out;
+    like file_content("$tdc/nrs"), qr/sub via_carp\{/,
+        '--no-rename-subs keeps every sub name';
+    $run = join ' ', shq($^X), shq("$tdc/nrs");
+    is join('', `$run 2>&1`),
+        "local-croak local-canon\ncarp-ok\n$canon\nconfess-ok\n",
+        'no-rename-subs bundle runs';
 }
 
 # ── a package global read through regex interpolation, in its own module and
@@ -838,6 +850,16 @@ BOOT
         is join('', `$run 2>&1`), "yes no qual-ok\n",
             "regex reads follow the global rename ($rename)";
     }
+
+    # --no-rename-vars really leaves package variables alone
+    my ($out, $rc) = run_cli('--no-rename-modules', '--no-rename-vars',
+        '--no-compress', '-o', "$tdr/nrv",
+        '--lib', "$tdr/lib", '--fatlib', "$tdr/fatlib", "$tdr/boot.pl");
+    is $rc, 0, 'no-rename-vars rx bundle builds' or diag $out;
+    like file_content("$tdr/nrv"), qr/our\$name_rx=/,
+        '--no-rename-vars keeps the our declaration';
+    my $run = join ' ', shq($^X), shq("$tdr/nrv");
+    is join('', `$run 2>&1`), "yes no qual-ok\n", 'no-rename-vars rx bundle runs';
 }
 
 done_testing;

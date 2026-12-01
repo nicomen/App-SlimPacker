@@ -5,6 +5,10 @@ Unreleased
       renamed. A bundled module defining croak or canonpath broke every
       Carp::croak and File::Spec->canonpath call in the bundle; bundles
       using Path::Tiny or Mojo did not run at all.
+    - Fix: --no-rename-subs is honored when bundling; the bundle-wide sub
+      map used to be applied regardless.
+    - Fix: --no-rename-vars is honored when bundling; package globals were
+      still renamed through the bundle-wide map.
     - Fix: package variables read inside regexes, or from another package,
       kept their old name while their declaration was renamed. Bundling
       Module::Runtime broke every module-name check (and with it Moo).

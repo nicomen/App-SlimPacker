@@ -615,6 +615,11 @@ sub _reminify_bundle {
         push @srcs, $RTEXT{'--boot--'} if defined $RTEXT{'--boot--'};
         ($gmap, $glex, $gsubs, $gmods) = collect_bundle_globals(@srcs,
             { rename_exports => $O{rename_exports} });
+        # --no-rename-vars / --no-rename-subs mean OFF for the bundle maps too:
+        # applying them anyway renames declarations whose readers (interpolated,
+        # cross-package, export-protocol) keep the old name.
+        $gmap  = {} unless $O{rename_vars};
+        $gsubs = {} unless $O{rename_subs};
         $use_mods = $O{rename_modules} && $gmods && %$gmods ? $gmods : undef;
         # Module renames move package namespaces, so the global map keys follow.
         my $gmap_mod = $gmap;
