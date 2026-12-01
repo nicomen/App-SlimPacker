@@ -31,6 +31,33 @@ use lib "$FindBin::Bin/../lib";
 
 my %O;   # shared bundler options
 
+# Progress on STDERR (--progress; on by default when STDERR is a terminal).
+# _step prints a line; _tick rewrites the current line, on a terminal only.
+sub _step {
+    return unless $O{progress};
+    print STDERR $O{tty} ? "\r\e[K" : '', 'slimpack: ', @_, "\n";
+}
+
+sub _tick {
+    return unless $O{progress} && $O{tty};
+    print STDERR "\r\e[Kslimpack: ", @_;
+}
+
+sub _size {
+    my ($n) = @_;
+    return $n < 1024    ? "$n bytes"
+         : $n < 1048576 ? sprintf('%.1f KB', $n / 1024)
+         :                sprintf('%.1f MB', $n / 1048576);
+}
+
+sub _plural { my ($n, $word) = @_; return "$n $word" . ($n == 1 ? '' : 's') }
+
+my $READ = 0;   # modules read so far, for the counter
+sub _reading {
+    my ($file) = @_;
+    _tick($O{no_minify} ? 'reading ' : 'minifying ', ++$READ, ' ', $file);
+}
+
 sub _load_fatpacker {
     eval { require App::FatPacker; 1 } or die
         "slimpack: this needs App::FatPacker; install it from CPAN\n";
@@ -137,8 +164,10 @@ sub cmd_pack {
     _load_slimpacker;
 
     # 1. trace (slurp from STDOUT)
+    _step("tracing $script");
     my $trace = _trace([$script, @args]);
     my @modules = grep { length } split /\r?\n/, $trace;
+    my $loaded = @modules;
 
     # 2. drop core and --exclude modules (both match the "Foo::Bar" form);
     # an --include pattern keeps a module that is core on the building perl
@@ -148,6 +177,7 @@ sub cmd_pack {
         (!Module::CoreList::is_core($name) || _matches($name, $O{include}))
             && !_matches($name, $O{exclude});
     } @modules;
+    _step(_plural($loaded, 'module'), ' loaded, ', scalar @modules, ' not core');
 
     # 3+4. packlists -> tree, into a temp dir we throw away. Debian- and
     # hand-installed modules have no .packlist, so any noncore dep that fatpack
@@ -155,6 +185,7 @@ sub cmd_pack {
     my $tmp = tempdir(CLEANUP => 1);
     my $fatlib = "$tmp/fatlib";
     my @packlists = $fp->packlists_containing(\@modules);
+    _step('copying ', _plural(scalar @packlists, 'distribution'), ' to a temp fatlib');
     $fp->packlists_to_tree($fatlib, \@packlists);
     # The temp fatlib is a private per-run copy assembled for this script, so
     # its modules get variable-renamed like any other bundled source; only a
@@ -203,6 +234,7 @@ sub _bundle_unpacklisted {
         File::Copy::copy($file, $target)
             or warn "slimpack: cannot copy $file: $!\n";
         my $src = do { local $/; open my $fh, '<', $file or die "Cannot read $file: $!"; <$fh> };
+        _reading($path);
         # Resolve this module's dependencies and stash its minified body now;
         # the bundle step reuses both, so the source is parsed only once.
         my ($min, @deps);
@@ -392,6 +424,7 @@ sub cmd_bundle {
     # built on the ORIGINAL sources (see _reminify_bundle), then emit.
     my ($main, @paths_to_bundle) =
         _decide_bundle_set($boot_text, $lib, $fatlib, \@pm_files, $strip_re, $classes);
+    _step('found ', _plural(scalar @paths_to_bundle, 'module'), ' to bundle');
 
     # path -> meta for rename decision and %INC keys
     my %meta;
@@ -494,6 +527,8 @@ sub _decide_bundle_set {
         $stash_and_enqueue = sub {
             my ($path, $src) = @_;
             $RTEXT{$path} = $src;
+            (my $rel = $path) =~ s/$strip_re//;
+            _reading($rel);
             if ($O{no_minify}) {
                 $SLIMIFIED{$path} = $src;
                 $enqueue->($_) for module_deps($src);
@@ -637,7 +672,9 @@ sub _reminify_bundle {
             $gmap_mod = \%m;
         }
         if (%$gmap || %$gsubs || $use_mods) {
+            my $n = 0;
             for my $path (@$paths) {
+                _tick('minifying and renaming ', ++$n, '/', scalar @$paths);
                 my $src = $RTEXT{$path};
                 if (!defined $src) {
                     open my $fh, '<', $path or die "Cannot read $path: $!";
@@ -661,6 +698,7 @@ sub _reminify_bundle {
                 global_lexicals => $glex,
                 global_subs => $gsubs,
                 ($use_mods ? (global_modules => $use_mods) : ()));
+            _step('minified and renamed ', _plural(scalar @$paths, 'module'));
         }
     }
     return ($use_mods, $gmap, $glex, $gsubs);
@@ -688,6 +726,7 @@ sub _emit_bundle {
         # processing here.
         my $out = $SLIMIFIED{$path};
         if (!defined $out) {
+            _reading($meta->{$path}{inc_key});
             open my $fh, '<', $path or die "Cannot read $path: $!";
             my $src = do { local $/; <$fh> };
             close $fh;
@@ -745,13 +784,27 @@ sub _emit_bundle {
     my $literal = $O{binary}   ? \&_zlib_binary
                 : $O{compress} ? sub { pack_string(_zlib_base64($_[0])) }
                 :                \&pack_string;
-    my @entries = map { perlstring($_) . "=>" . $literal->($code_by_file{$_}) }
-        @inc_entries;
+    if ($O{progress}) {
+        my $src = length($RTEXT{'--boot--'} // $main);
+        for my $path (@$paths) {
+            $src += defined $RTEXT{$path} ? length $RTEXT{$path} : -s $path;
+        }
+        my $min = length $main;
+        $min += length for @modules;
+        _step(_plural(scalar @modules, 'module'), ' and the script: ', _size($src), ' of source');
+        _step('minified: ', _size($min)) unless $O{no_minify};
+    }
+    my $n = 0;
+    my @entries = map {
+        _tick('compressing ', ++$n, '/', scalar @inc_entries) if $O{compress};
+        perlstring($_) . "=>" . $literal->($code_by_file{$_})
+    } @inc_entries;
     push @entries, perlstring('__MAIN__') . '=>' . $literal->($main)
         if $main_compressed;
     push @entries, perlstring('__DATA__') . '=>' . $literal->($data_section)
         if defined $data_section;
     my $entries = join ',', @entries;
+    _step('compressed: ', _size(length $entries)) if $O{compress};
 
     my $loader = $O{compress} ? _loader_text_compressed() : _loader_text_plain();
     my $line = _loader_line(\%orig_path);
@@ -768,6 +821,7 @@ sub _emit_bundle {
         close $fh;
         chmod 0755, $O{output};
     }
+    _step('wrote ', $O{output} eq '-' ? 'the bundle' : $O{output}, ' (', _size(length $out), ')');
 }
 
 # Loader for compressed bundles.  Only the head differs between base64
@@ -879,6 +933,8 @@ Options (pack and bundle):
   --include MODULE     also bundle MODULE (repeatable; * and ? are wildcards)
   --exclude MODULE     never bundle MODULE (repeatable; * and ? are wildcards)
   -m/-M/-e/-E          build the boot program from perl-binary switches
+  --progress / --no-progress  show each step and the sizes on STDERR (on by
+                       default when STDERR is a terminal); -q, --quiet = off
 
 Options (minify):
 -o, --output FILE    write minified output to FILE (needs one script)
@@ -914,6 +970,7 @@ if (@ARGV && $ARGV[0] =~ /^(?:pack|trace|packlists-for|tree|bundle|minify)$/) {
        shebang => undef,  # default: the boot script's own, else env perl
        rename_modules => 1, rename_exports => 1,
        fatlib_verbatim => 1,
+       progress => undef, # default: on when STDERR is a terminal
        m => [], M => [], e => [], E => [], include => [], exclude => []);
 
 if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
@@ -940,9 +997,13 @@ if ($subcmd eq 'pack' or $subcmd eq 'bundle') {
         'M=s@'              => $O{M},
         'e=s@'              => $O{e},
         'E=s@'              => $O{E},
+        'progress!'         => \$O{progress},
+        'q|quiet'           => sub { $O{progress} = 0 },
         'help'              => \my $help,
     ) or exit 2;
     if ($help) { print _usage(); exit 0; }
+    $O{tty} = -t STDERR;
+    $O{progress} //= $O{tty};
     die "slimpack: --binary needs compression; drop --no-compress\n"
         if $O{binary} && !$O{compress};
     $O{binary} //= $O{compress};
@@ -1155,6 +1216,13 @@ The shebang line for the bundle.  The default is the boot script's own
 shebang; a boot script without one (or a C<-e>/C<-E> program) gets
 C<#!/usr/bin/env perl>, which also works on systems without
 C</usr/bin/perl>, such as FreeBSD.  The leading C<#!> may be left out.
+
+=item --progress, --no-progress, -q, --quiet
+
+Print each step to STDERR, with the size of the sources, the minified
+code, the compressed code and the bundle.  On by default when STDERR is a
+terminal, where a counter also shows the module being worked on.
+C<-q> and C<--quiet> are the same as C<--no-progress>.
 
 =item --no-inline-plugins
 

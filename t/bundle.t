@@ -920,4 +920,23 @@ BOOT
     }
 }
 
+# ── --progress prints each step and the sizes; -q turns it off
+{
+    my $tdp = tempdir(CLEANUP => 1);
+    mkpath(["$tdp/lib/App", "$tdp/fatlib"]);
+    write_fixture("$tdp/lib/App/P.pm", "package App::P;\n# comment\nsub hi { 'hi' }\n1;\n");
+    write_fixture("$tdp/boot.pl", "use App::P;\nprint App::P::hi(), \"\\n\";\n");
+    my @args = ('-o', "$tdp/packed", '--lib', "$tdp/lib", '--fatlib', "$tdp/fatlib", "$tdp/boot.pl");
+    my ($out, $rc) = run_cli('--progress', @args);
+    is $rc, 0, '--progress bundle builds' or diag $out;
+    like $out, qr/^slimpack: found 1 module to bundle$/m, '--progress: module count';
+    like $out, qr/^slimpack: 1 module and the script: \d+ bytes of source$/m, '--progress: source size';
+    like $out, qr/^slimpack: minified: \d+ bytes$/m, '--progress: minified size';
+    like $out, qr/^slimpack: compressed: \d+ bytes$/m, '--progress: compressed size';
+    like $out, qr/^slimpack: wrote \Q$tdp\E\/packed \(\d+ bytes\)$/m, '--progress: output size';
+    unlike $out, qr/\e\[K/, 'no terminal codes when STDERR is not a terminal';
+    ($out, $rc) = run_cli('--progress', '-q', @args);
+    is $out, '', '-q silences --progress';
+}
+
 done_testing;
