@@ -881,4 +881,41 @@ BOOT
     is join('', `$run 2>&1`), "yes no qual-ok\n", 'no-rename-vars rx bundle runs';
 }
 
+# ── each module's __FILE__ is its original path next to the bundle, so a
+#    module that reads files beside itself (like Mojo::Util's
+#    resources/html_entities.txt) finds them there, and errors name it.
+{
+    my $tdf = tempdir(CLEANUP => 1);
+    mkpath(["$tdf/lib", "$tdf/fatlib/App/Res", "$tdf/out/App/Res/resources"]);
+    write_fixture("$tdf/fatlib/App/Res/Reader.pm", <<'RES');
+package App::Res::Reader;
+use strict; use warnings;
+use File::Basename qw(dirname);
+sub read_it {
+    my $path = dirname(__FILE__) . '/resources/data.txt';
+    open my $fh, '<', $path or return "missing $path";
+    my $line = <$fh>;
+    chomp $line;
+    return $line;
+}
+sub file { return __FILE__ }
+1;
+RES
+    write_fixture("$tdf/out/App/Res/resources/data.txt", "from beside\n");
+    write_fixture("$tdf/boot.pl", <<'BOOT');
+use App::Res::Reader;
+print App::Res::Reader::read_it(), "\n";
+print App::Res::Reader::file(), "\n";
+BOOT
+    for my $opts (['--rename-modules'], ['--no-rename-modules'],
+                  ['--rename-modules', '--no-compress']) {
+        my ($out, $rc) = run_cli(@$opts, '-o', "$tdf/out/packed",
+            '--lib', "$tdf/lib", '--fatlib', "$tdf/fatlib", "$tdf/boot.pl");
+        is $rc, 0, "resource bundle builds (@$opts)" or diag $out;
+        my $run = join ' ', shq($^X), shq("$tdf/out/packed");
+        is join('', `$run 2>&1`), "from beside\n$tdf/out/App/Res/Reader.pm\n",
+            "__FILE__ is the original path next to the bundle (@$opts)";
+    }
+}
+
 done_testing;

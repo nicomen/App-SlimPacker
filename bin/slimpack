@@ -725,8 +725,18 @@ sub _emit_bundle {
     }
 
     my @inc_entries = map { $meta->{$_}{inc_key} } @$paths;
+    # renamed loader key => original path, for the #line directive the
+    # loader gives each module (see _loader_line).  Only modules that use
+    # __FILE__ need it; the rest keep their short path, so the map costs
+    # less than renaming saves.
+    my %orig_path;
     if ($use_mods) {
-        @inc_entries = map { rename_module_path($_, $use_mods) } @inc_entries;
+        for my $i (0 .. $#inc_entries) {
+            my $new = rename_module_path($inc_entries[$i], $use_mods);
+            $orig_path{$new} = $inc_entries[$i]
+                if $new ne $inc_entries[$i] && $modules[$i] =~ /__FILE__/;
+            $inc_entries[$i] = $new;
+        }
     }
     my %code_by_file;
     @code_by_file{@inc_entries} = @modules;
@@ -744,6 +754,8 @@ sub _emit_bundle {
     my $entries = join ',', @entries;
 
     my $loader = $O{compress} ? _loader_text_compressed() : _loader_text_plain();
+    my $line = _loader_line(\%orig_path);
+    $loader =~ s/__SLPACK_LINE__/$line/;
     my ($pre, $post) = split /__SLPACK_ENTRIES__/, $loader, 2;
     my $out = $shebang . "\n" . $pre . $entries . $post;
     $out .= $main unless $main_compressed;
@@ -777,15 +789,32 @@ my$m;BEGIN{my%c=(__SLPACK_ENTRIES__);my$x=sub{my$i=Compress::Raw::Zlib::Inflate-
 HEAD_BASE64
     chomp $head;
     return $head . <<'TAIL';
-my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$b=$c{$f};my$g=$x->($b);open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;if(defined(my$D=$c{'__DATA__'})){if(defined fileno*main::DATA){warn"slimpack: main::DATA already open; leaving it\n"}else{my$v=$x->($D);open my$h,'<',\$v or die"slimpack DATA: $!";*main::DATA=$h}}if(defined(my$j=delete$c{'__MAIN__'})){$m=$x->($j)}};if(defined$m){eval$m;die$@ if$@}
+__SLPACK_LINE__my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless my$b=$c{$f};my$g=$l->($f).$x->($b);open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;if(defined(my$D=$c{'__DATA__'})){if(defined fileno*main::DATA){warn"slimpack: main::DATA already open; leaving it\n"}else{my$v=$x->($D);open my$h,'<',\$v or die"slimpack DATA: $!";*main::DATA=$h}}if(defined(my$j=delete$c{'__MAIN__'})){$m=$x->($j)}};if(defined$m){eval$m;die$@ if$@}
 TAIL
 }
 
 sub _loader_text_plain {
     return <<'LOADER';
-BEGIN{my%c=(__SLPACK_ENTRIES__);my$d='SlimPacked::'.(0+%c);no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless defined(my$g=$c{$f});open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;};
+BEGIN{my%c=(__SLPACK_ENTRIES__);my$d='SlimPacked::'.(0+%c);__SLPACK_LINE__no strict 'refs';*{($d).'::INC'}=sub{my($e,$f)=@_;return unless defined(my$g=$c{$f});$g=$l->($f).$g;open my$h,'<',\$g or die"slimpack load $f: $!";return$h};unshift@INC,bless\%c,$d;};
 LOADER
 }
+
+# Loader code that defines $w, which returns a #line directive for a path,
+# and $l, which returns one for a loader key.  $l makes each module's
+# __FILE__ a path next to the bundle (e.g. "bin/Mojo/Util.pm" for bin/app),
+# so modules that read files beside themselves look in a real place.
+# Renamed modules that use __FILE__ get their original path from %o.  A
+# bundle path with a quote or newline can't go in a #line directive, so it
+# gets none.
+sub _loader_line {
+    my ($orig) = @_;
+    my $o = join ',', map { perlstring($_) . '=>' . perlstring($orig->{$_}) }
+        sort keys %$orig;
+    return 'my%o=(' . $o . ');my$q=__FILE__=~/["\n]/;(my$p=__FILE__)=~s{[^/\\\\]*\z}{};'
+         . 'my$w=sub{$q?"":"#line 1 \"$_[0]\"\n"};'
+         . 'my$l=sub{$w->($p.(exists$o{$_[0]}?$o{$_[0]}:$_[0]))};';
+}
+
 sub _boot_text {
     my ($script) = @_;
     if (@{$O{e}||[]} || @{$O{E}||[]}) {
@@ -1169,6 +1198,16 @@ Code to bundle; may be repeated (like perl C<-e>).
 Same as C<-e>, but enables all features (like perl C<-E>).
 
 =back
+
+=head1 DATA FILES
+
+A bundled module that uses C<__FILE__> sees its original path below the
+bundle's directory: in F<bin/app>, Mojo::Util's C<__FILE__> is
+F<bin/Mojo/Util.pm>.
+
+slimpack does not bundle the data files a module reads from beside itself.
+Copy them next to the bundle in the same layout, for example
+F<bin/Mojo/resources/html_entities.txt> for Mojo::Util.
 
 =head1 AUTHOR
 

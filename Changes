@@ -1,6 +1,9 @@
 Revision history for App-SlimPacker
 
 0.12
+    - New: bundled modules see their original path, next to the bundle, in
+      __FILE__. Modules that read files beside themselves, like Mojo::Util,
+      work once those files are copied next to the bundle.
     - Fix: --no-compress bundles ran each module's code in a string eval,
       so __FILE__ was "(eval 1)" inside bundled modules.
 
