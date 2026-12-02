@@ -21,4 +21,6 @@ jobs:
     needs: environments
     if: startsWith(github.ref, 'refs/tags/v')
     uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    with:
+      artifact: ${{ needs.environments.outputs.artifact }}
     secrets: inherit
