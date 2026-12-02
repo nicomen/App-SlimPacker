@@ -10,7 +10,7 @@ on:
 
 jobs:
   environments:
-    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/perl-matrix.yml@v1
     with:
       # optional test dep: t/bundle.t's real-world Moo bundle test skips
       # without it
@@ -20,7 +20,7 @@ jobs:
   release:
     needs: environments
     if: startsWith(github.ref, 'refs/tags/v')
-    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@main
+    uses: nicomen/perl-matrix/.github/workflows/cpan-release.yml@v1
     with:
       artifact: ${{ needs.environments.outputs.artifact }}
     secrets: inherit
