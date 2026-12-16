@@ -70,7 +70,7 @@ sub _load_slimpacker {
     App::SlimPacker->import(qw(process process_deps minify_file pack_string perl_switches inline_plugins module_deps plugin_search_paths collect_bundle_globals rename_module_name rename_module_path));
 }
 
-my (%resolved, %copying, %SLIMIFIED, %SLIMIFIED_DEPS, %RTEXT);
+my (%resolved, %copying, %SLIMIFIED, %SLIMIFIED_DEPS, %RTEXT, %FROM_LIB);
 
 # Lazy dependencies that are only needed when another module is in the
 # bundle: module => gate.  Moo::sification loads Moo::HandleMoose, and with it
@@ -289,32 +289,45 @@ sub _bundle_unpacklisted {
         $file = $resolved{$path};
     } else {
         # look for the file first: requiring it would run the module here
-        ($file) = grep { -f } map { "$_/$path" } 'lib', grep { !ref } @INC;
-        $file //= do { local @INC = ('lib', @INC); eval { require $path; $INC{$path} } };
+        ($file) = grep { -f } map { "$_/$path" } $O{lib}, grep { !ref } @INC;
+        $file //= do { local @INC = ($O{lib}, @INC); eval { require $path; $INC{$path} } };
         $resolved{$path} = $file || '';
     }
     my $target = "$fatlib/$path";
-    if ($file && -f $file && !-f $target) {
-        require File::Basename; require File::Path; require File::Copy;
-        File::Path::mkpath(File::Basename::dirname($target));
-        File::Copy::copy($file, $target)
-            or warn "slimpack: cannot copy $file: $!\n";
+    # A module that resolves from --lib is in the bundle step's own lib scan:
+    # a fatlib copy would put it in the bundle twice.  Record it instead, so
+    # the bundle step takes the --lib copy even when nothing names it
+    # statically (a traced runtime load), and still follow what it loads,
+    # which does come from @INC.
+    my $from_lib = $file && $file eq "$O{lib}/$path";
+    if ($from_lib ? !$FROM_LIB{ _path_to_mod($path) }++
+                  : ($file && -f $file && !-f $target)) {
         my $src = do { local $/; open my $fh, '<', $file or die "Cannot read $file: $!"; <$fh> };
-        _reading($path);
-        # Resolve this module's dependencies and stash its minified body now;
-        # the bundle step reuses both, so the source is parsed only once.
         my ($min, @deps);
-        if ($O{no_minify}) {
-            $min = $src;
-            @deps = module_deps($src);
+        if ($from_lib) {
+            @deps = module_deps($src)
+                unless $O{traced_only} && !$opt{follow_deps};
         } else {
-            ($min, @deps) = process_deps($src,
-                rename_vars => $O{rename_vars} && !$O{fatlib_verbatim},
-                rename_subs => 0,
-                rewrite => $O{rewrite});
+            require File::Basename; require File::Path; require File::Copy;
+            File::Path::mkpath(File::Basename::dirname($target));
+            File::Copy::copy($file, $target)
+                or warn "slimpack: cannot copy $file: $!\n";
+            _reading($path);
+            # Resolve this module's dependencies and stash its minified body
+            # now; the bundle step reuses both, so the source is parsed only
+            # once.
+            if ($O{no_minify}) {
+                $min = $src;
+                @deps = module_deps($src);
+            } else {
+                ($min, @deps) = process_deps($src,
+                    rename_vars => $O{rename_vars} && !$O{fatlib_verbatim},
+                    rename_subs => 0,
+                    rewrite => $O{rewrite});
+            }
+            $SLIMIFIED{$target} = $min;
+            $SLIMIFIED_DEPS{$target} = \@deps;
         }
-        $SLIMIFIED{$target} = $min;
-        $SLIMIFIED_DEPS{$target} = \@deps;
         # the trace already listed every module that gets loaded, except
         # under an --include walk (follow_deps), whose modules the trace
         # never saw run
@@ -715,6 +728,10 @@ sub _decide_bundle_set {
             }
         }
         $enqueue->($_) for _included_modules($lib, $fatlib, @INC);
+        # Modules the pack step resolved from --lib were not copied into the
+        # temp fatlib; name them here so a traced runtime load that nothing
+        # references statically is still bundled.
+        $enqueue->($_) for sort keys %FROM_LIB;
         _release_gated(sub {
             my ($mod) = @_;
             return $fatlib_mod{$mod} || -f "$fatlib/" . _mod_to_path($mod)

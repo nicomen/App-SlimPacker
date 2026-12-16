@@ -1136,4 +1136,65 @@ BOOT
     is join('', `$run 2>&1`), "0 1\n", 'SUPER:: bundle runs';
 }
 
+# ── a module from --lib goes into the bundle once.  The pack step also
+#    copied --lib modules into its temp fatlib, and the bundle step takes
+#    everything in the fatlib plus the --lib copies the dependency walk
+#    finds, so each appeared twice.  A --lib module the trace saw load at
+#    run time must still make it in, now by name instead of by fatlib copy.
+{
+    my $tdu = tempdir(CLEANUP => 1);
+    mkpath(["$tdu/lib/My", "$tdu/inc/Ext", "$tdu/fatlib"]);
+    write_fixture("$tdu/lib/My/App.pm", <<'APP');
+package My::App;
+use My::Deep;
+sub hi { "hi-" . My::Deep::d() }
+1;
+APP
+    write_fixture("$tdu/lib/My/Deep.pm", <<'DEEP');
+package My::Deep;
+sub d { "deep" }
+1;
+DEEP
+    write_fixture("$tdu/lib/My/Track.pm", <<'TRACK');
+package My::Track;
+use Ext::Help;
+sub t { "t-" . Ext::Help::h() }
+1;
+TRACK
+    write_fixture("$tdu/inc/Ext/Help.pm", <<'HELP');
+package Ext::Help;
+sub h { "ext" }
+1;
+HELP
+    write_fixture("$tdu/boot.pl", <<'BOOT');
+use My::App;
+my $m = "My::" . "Track";
+eval "require $m; 1" or die $@;
+print My::App::hi(), " ", My::Track::t(), "\n";
+BOOT
+    require Config;
+    local $ENV{PERL5LIB} = join $Config::Config{path_sep},
+        "$tdu/inc", (defined $ENV{PERL5LIB} ? $ENV{PERL5LIB} : ());
+    for my $opts (['pack', '--include', 'My::Track'],
+                  ['pack', '--whole-dists', '--include', 'My::Track'],
+                  ['pack', '--run']) {
+        my ($out, $rc) = run_cli(@$opts, '--no-rename-modules',
+            '--no-compress', '-o', "$tdu/packed",
+            '--lib', "$tdu/lib", '--fatlib', "$tdu/fatlib", "$tdu/boot.pl");
+        is $rc, 0, "--lib dedup bundle builds (@$opts)" or diag $out;
+        my $c = file_content("$tdu/packed");
+        for my $m ('My/App.pm', 'My/Deep.pm', 'My/Track.pm', 'Ext/Help.pm') {
+            my @hits = $c =~ /"\Q$m\E"=>/g;
+            is scalar @hits, 1, "$m is in the bundle exactly once (@$opts)";
+        }
+        my $run = join ' ', shq($^X), shq("$tdu/packed");
+        my $got;
+        {
+            local $ENV{PERL5LIB};
+            $got = join '', `$run 2>&1`;
+        }
+        is $got, "hi-deep t-ext\n", "deduped bundle runs (@$opts)";
+    }
+}
+
 done_testing;
