@@ -1,6 +1,6 @@
 Revision history for App-SlimPacker
 
-0.13
+0.13  2026-12-16
     - New: only the modules the script loads are packed, not their whole
       distributions, so a script using Mojo::URL no longer gets all of
       Mojolicious. --whole-dists packs whole distributions as before.
