@@ -198,6 +198,10 @@ sub cmd_pack {
     # .packlist, so those are copied from their @INC path either way.
     my $tmp = tempdir(CLEANUP => 1);
     my $fatlib = "$tmp/fatlib";
+    # tempdir gives backslashes on Windows, but the find-based scans give /
+    # (see the tr on --lib/--fatlib at startup); the ^\Q$fatlib\E/ matches
+    # must see the same form.
+    $fatlib =~ tr{\\}{/} if $^O eq 'MSWin32';
     local $O{traced_only} = !$O{whole_dists};
     if ($O{whole_dists}) {
         my @packlists = $fp->packlists_containing(\@modules);
