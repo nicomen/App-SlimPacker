@@ -16,6 +16,9 @@ Revision history for App-SlimPacker
     - Fix: fully qualified &Pkg::sub() calls and *Pkg::name globs follow
       the module rename; the package qualifier kept its old name, so e.g.
       &Curses::UI::Common::keys_to_lowercase(...) died in the bundle (gh#4).
+    - Fix: the minifier keeps the space between a number and the concat
+      dot; `scalar(@_) - 1 . ' items'` became the float `1.` and a syntax
+      error (gh#3).
 
 0.12  2026-12-02
     - New: bundled modules see their original path, next to the bundle, in

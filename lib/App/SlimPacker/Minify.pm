@@ -39,6 +39,12 @@ sub needs_space {
     # bareword negation ("Ambiguous use of -WORD resolved as -&WORD()").
     # Keep the space after a minus that preceded a word.
     return 1 if $lc eq '-' && $rc =~ /^[A-Za-z_]/;
+    # The number lexer is greedy: `1 . "x"` glued is the float `1.` followed
+    # by a string ("String found where operator expected").
+    return 1 if $lr =~ /Number/ && $rc =~ /^\./;
+    # `"x" . .5` glued turns the concat and the float into the range op
+    # `"x"..5`, which still parses, so it changes meaning silently.
+    return 1 if $lc =~ /^\.{1,3}\z/ && $rc =~ /^\./;
     return 0;
 }
 
