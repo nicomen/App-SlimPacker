@@ -7,7 +7,7 @@ use App::SlimPacker::Minify qw(
     rename_module_name rename_module_path
 );
 use Exporter 'import';
-our $VERSION = '0.13';
+our $VERSION = '0.14';
 our @EXPORT_OK = qw(
     process process_deps minify_file name_gen needs_space
     pack_string perl_switches plugin_search_paths inline_plugins
@@ -164,7 +164,7 @@ App::SlimPacker - pack a Perl script and its CPAN modules into one small file
 
 =head1 VERSION
 
-Version 0.13
+Version 0.14
 
 =head1 SYNOPSIS
 

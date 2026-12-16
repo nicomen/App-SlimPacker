@@ -1,6 +1,6 @@
 Revision history for App-SlimPacker
 
-0.14
+0.14  2026-12-16
     - Fix: a method called via SUPER:: keeps its name under --rename-subs;
       the definition was renamed while the SUPER:: call was not, so e.g.
       Curses::UI died with "Can't locate object method event_onfocus".
