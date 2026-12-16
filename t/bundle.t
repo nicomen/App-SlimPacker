@@ -749,22 +749,35 @@ EOF
     my $pack_cmd = join ' ', shq($^X), shq("$tdm/hello-pack");
     my @run = `$pack_cmd 2>&1`;
     is $run[0], "Hello, world!\n", 'Moo pack --run runs' or diag @run;
-    # the XS modules are left out on purpose, so they load from outside
-    my @outside = grep { !$is_core->($_) && !m{^(?:Class/XSAccessor|XString)\b} }
+    # the XS modules are left out on purpose, so they load from outside;
+    # which ones Moo pulls in varies by perl (Class::XSAccessor, XString,
+    # Devel::GlobalDestruction::XS, ...), so detect them like slimpack does
+    require Config;
+    my $is_xs = sub {
+        (my $base = $_[0]) =~ s/\.pm\z//;
+        (my $leaf = $base) =~ s{.*/}{};
+        my $so = "auto/$base/$leaf.$Config::Config{dlext}";
+        return scalar grep { !ref && -f "$_/$so" } @INC;
+    };
+    my @outside = grep { !$is_core->($_) && !$is_xs->($_) }
         map { /^INC (\S+) / ? $1 : () } @run;
     is_deeply \@outside, [], 'Moo pack --run loads only XS modules from outside';
 }
 
 # ── --target-perl: a module core on this perl but not on the target is
 # bundled.  JSON::PP is core from perl 5.14.
-{
+SKIP: {
+    skip 'JSON::PP not installed', 10 unless eval { require JSON::PP; 1 };
+    require Module::CoreList;
     my $tdt = tempdir(CLEANUP => 1);
     write_fixture("$tdt/json.pl", "use JSON::PP;\nprint JSON::PP->new->encode([1]), \"\\n\";\n");
     my ($out, $rc) = run_cli('pack', '--no-compress', '-o', "$tdt/json-pack",
         '--lib', "$tdt/lib", "$tdt/json.pl");
     is $rc, 0, 'JSON::PP pack builds' or diag $out;
+    # JSON::PP is only core from 5.14, so on an older perl it is rightly packed
     unlike file_content("$tdt/json-pack"), qr/"JSON\/PP\.pm"=>/,
-        'a core module is left out';
+        'a core module is left out'
+        if Module::CoreList::is_core('JSON::PP', undef, $]);
     for my $v ('5.10', '5.010', 'v5.10.1') {
         ($out, $rc) = run_cli('pack', '--target-perl', $v, '--no-compress',
             '-o', "$tdt/json-pack", '--lib', "$tdt/lib", "$tdt/json.pl");
