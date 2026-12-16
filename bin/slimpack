@@ -218,6 +218,12 @@ sub cmd_pack {
     # the tree build stashes minified bodies, and they must be renamed too.
     local $O{fatlib_verbatim} = 0;
     _bundle_unpacklisted($fp, $fatlib, $_) for @modules;
+    # --include names modules the trace cannot see (the script builds their
+    # names at run time), so copy them, and what they load, from @INC too.
+    _bundle_unpacklisted($fp, $fatlib, $_, follow_deps => 1)
+        for $O{traced_only}
+            ? grep { !_is_xs(_mod_to_path($_)) } _included_modules($O{lib}, @INC)
+            : ();
 
     # 5. bundle from that temp fatlib
     local $O{fatlib} = $fatlib;
@@ -274,7 +280,7 @@ sub _leave_out_core {
 }
 
 sub _bundle_unpacklisted {
-    my ($fp, $fatlib, $mod) = @_;
+    my ($fp, $fatlib, $mod, %opt) = @_;
 
     my $path = _mod_to_path($mod);
     return if $copying{$path}++;         # break cycles
@@ -309,10 +315,17 @@ sub _bundle_unpacklisted {
         }
         $SLIMIFIED{$target} = $min;
         $SLIMIFIED_DEPS{$target} = \@deps;
-        # the trace already listed every module that gets loaded
-        for my $dep ($O{traced_only} ? () : @deps) {
+        # the trace already listed every module that gets loaded, except
+        # under an --include walk (follow_deps), whose modules the trace
+        # never saw run
+        for my $dep ($O{traced_only} && !$opt{follow_deps} ? () : @deps) {
             next if _leave_out_core($dep);
             next if _held_back($dep);
+            if ($opt{follow_deps}) {
+                _bundle_unpacklisted($fp, $fatlib, $dep, %opt)
+                    unless _is_xs(_mod_to_path($dep));
+                next;
+            }
             local $SIG{__WARN__} = sub {};
             my ($dpath) = $fp->packlists_containing([$dep]);
             _bundle_unpacklisted($fp, $fatlib, $dep) unless $dpath;
@@ -572,6 +585,15 @@ sub _decide_bundle_set {
     my @paths_to_bundle;
     if ($O{bundle_lib_all}) {
         $RTEXT{'--boot--'} = $boot_text;
+        # --include modules live outside --lib, so the lib scan never sees
+        # them: copy them, and what they load, into the fatlib and rescan.
+        if (my @inc = grep { !_is_xs(_mod_to_path($_)) }
+                      _included_modules($lib, $fatlib, @INC)) {
+            my $fp = _load_fatpacker;
+            _bundle_unpacklisted($fp, $fatlib, $_, follow_deps => 1) for @inc;
+            my %have = map { $_ => 1 } @$pm_files;
+            push @$pm_files, grep { !$have{$_}++ } _collect_pm_files('', $fatlib);
+        }
         @paths_to_bundle = sort @$pm_files;
         $main = $O{no_minify} ? $boot_text : process($boot_text, rewrite => $O{rewrite});
     } else {
@@ -740,8 +762,13 @@ sub _reminify_bundle {
             }
         } @$paths;
         push @srcs, $RTEXT{'--boot--'} if defined $RTEXT{'--boot--'};
+        # --include is for modules loaded by a name built at run time, which
+        # no rewrite can follow, so they keep their package names.
+        my @keep = grep { _matches($_, $O{include}) }
+                   map  { _path_to_mod($meta->{$_}{inc_key}) } @$paths;
         ($gmap, $glex, $gsubs, $gmods) = collect_bundle_globals(@srcs,
-            { rename_exports => $O{rename_exports} });
+            { rename_exports => $O{rename_exports},
+              keep_module_names => \@keep });
         # --no-rename-vars / --no-rename-subs mean OFF for the bundle maps too:
         # applying them anyway renames declarations whose readers (interpolated,
         # cross-package, export-protocol) keep the old name.
@@ -1372,7 +1399,9 @@ Also bundle MODULE and what it loads, for modules the script loads in a way
 slimpack can't see, such as a plugin chosen at runtime.  Repeat it for more
 modules.  C<*> and C<?> work as wildcards, so C<--include 'DateTime::TimeZone::*'>
 takes all of them.  An included module is bundled even when the building perl
-ships it as core, for target perls that do not.
+ships it as core, for target perls that do not.  It also keeps its package
+name under C<--rename-modules>: a name the script builds at run time cannot
+follow a rename.
 
 =item --exclude MODULE
 

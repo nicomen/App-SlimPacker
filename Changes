@@ -19,6 +19,10 @@ Revision history for App-SlimPacker
     - Fix: the minifier keeps the space between a number and the concat
       dot; `scalar(@_) - 1 . ' items'` became the float `1.` and a syntax
       error (gh#3).
+    - Fix: a module named with --include keeps its package name, so
+      loading it by a name built at run time works (gh#2).
+    - Fix: --include works with --bundle-lib-all; included modules from
+      @INC were silently left out (gh#1).
 
 0.12  2026-12-02
     - New: bundled modules see their original path, next to the bundle, in

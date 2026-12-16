@@ -1753,9 +1753,13 @@ sub collect_bundle_globals {
     # bundled code).
     my $sub_frozen = _sub_freeze_set(\%sub_defs, \@sub_sites, \%pkgs, \%sub_protocol);
     # An XS module finds its compiled code by package name, so it and every
-    # package under it keep their names.
+    # package under it keep their names.  So does a module the caller names
+    # in keep_module_names (slimpack --include: the script loads it by a
+    # name built at run time, which no rewrite can follow).
+    my %keep_pkg = (%xs_pkgs,
+        map { $_ => 1 } @{ $opts{keep_module_names} || [] });
     for my $p (keys %pkgs) {
-        delete $pkgs{$p} if grep { $p eq $_ || index($p, "${_}::") == 0 } keys %xs_pkgs;
+        delete $pkgs{$p} if grep { $p eq $_ || index($p, "${_}::") == 0 } keys %keep_pkg;
     }
     my @disallowed = (keys %lexicals, keys %in_string);
     my %disallowed = map { $_ => 1 } @disallowed;

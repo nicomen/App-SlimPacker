@@ -1027,4 +1027,51 @@ BOOT
     }
 }
 
+# ── --include is for modules loaded by a name built at run time: they come
+#    from @INC (the trace never sees them load, --bundle-lib-all only scans
+#    --lib) and keep their package names through --rename-modules (gh#1, gh#2).
+{
+    my $tdd = tempdir(CLEANUP => 1);
+    mkpath(["$tdd/lib", "$tdd/fatlib", "$tdd/inc/App/DynMod"]);
+    write_fixture("$tdd/inc/App/DynMod.pm", <<'DYN');
+package App::DynMod;
+use App::DynMod::Helper;
+sub speak { "spoke-" . App::DynMod::Helper::aid() }
+1;
+DYN
+    write_fixture("$tdd/inc/App/DynMod/Helper.pm", <<'HELPER');
+package App::DynMod::Helper;
+sub aid { "helped" }
+1;
+HELPER
+    write_fixture("$tdd/boot.pl", <<'BOOT');
+my $m = "App::" . "DynMod";
+eval "require $m; 1" or die $@;
+print $m->speak, "\n";
+BOOT
+    require Config;
+    local $ENV{PERL5LIB} = join $Config::Config{path_sep},
+        "$tdd/inc", (defined $ENV{PERL5LIB} ? $ENV{PERL5LIB} : ());
+    for my $opts (['pack', '--rename-modules'],
+                  ['pack', '--rename-modules', '--whole-dists'],
+                  ['--rename-modules', '--bundle-lib-all']) {
+        my ($out, $rc) = run_cli(@$opts, '--include', 'App::DynMod',
+            '--no-compress', '-o', "$tdd/packed",
+            '--lib', "$tdd/lib", '--fatlib', "$tdd/fatlib", "$tdd/boot.pl");
+        is $rc, 0, "--include dynamic-name bundle builds (@$opts)" or diag $out;
+        my $c = file_content("$tdd/packed");
+        like $c, qr/"App\/DynMod\.pm"=>/,
+            "--include module keeps its name in the bundle (@$opts)";
+        like $c, qr/"App\/DynMod\/Helper\.pm"=>/,
+            "what the included module loads comes along (@$opts)";
+        my $run = join ' ', shq($^X), shq("$tdd/packed");
+        my $got;
+        {
+            local $ENV{PERL5LIB};
+            $got = join '', `$run 2>&1`;
+        }
+        is $got, "spoke-helped\n", "dynamic require finds it (@$opts)";
+    }
+}
+
 done_testing;
