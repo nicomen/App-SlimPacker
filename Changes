@@ -1,6 +1,18 @@
 Revision history for App-SlimPacker
 
 0.13
+    - New: only the modules the script loads are packed, not their whole
+      distributions, so a script using Mojo::URL no longer gets all of
+      Mojolicious. --whole-dists packs whole distributions as before.
+    - New: --run traces by running the script, so modules it loads at
+      runtime, like Moo's, are packed too.
+    - New: --target-perl leaves out only modules that are core on that
+      perl, e.g. --target-perl 5.10 packs JSON::PP.
+    - New: XS modules are left out with a warning, since they can't load
+      from a bundle.
+    - New: the last progress line says the size includes the loading code.
+    - Fix: the module count in the progress output no longer includes
+      files like Config_heavy.pl.
     - Fix: fully qualified &Pkg::sub() calls and *Pkg::name globs follow
       the module rename; the package qualifier kept its old name, so e.g.
       &Curses::UI::Common::keys_to_lowercase(...) died in the bundle (gh#4).

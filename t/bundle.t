@@ -663,7 +663,7 @@ SBOOT
 #    fatlib is copied from the installed Moo, so the test follows whatever
 #    Moo version is around and is skipped without it.
 SKIP: {
-    skip 'Moo not installed', 10 unless eval { require Moo; 1 };
+    skip 'Moo not installed', 18 unless eval { require Moo; 1 };
     require Module::CoreList;
     my $tdm = tempdir(CLEANUP => 1);
     mkpath("$tdm/lib");
@@ -718,19 +718,65 @@ EOF
         is_deeply \@outside, [], "Moo bundle loads nothing from outside ($rename)";
     }
 
-    # the full pipeline leaves Moose out: Moo only loads it when Moose is used
+    # Moo loads its generators the first time has() and new() run, so a
+    # trace that only compiles the script misses them; --run catches them.
+    # The full pipeline leaves Moose out: Moo only loads it when Moose is used
+    my $generator = qr/"Method\/Generate\/Constructor\.pm"=>/;
     my ($out, $rc) = run_cli('pack', '--no-compress', '-o', "$tdm/hello-pack",
         '--lib', "$tdm/lib", "$tdm/hello.pl");
     is $rc, 0, 'Moo pack builds' or diag $out;
     my $c = file_content("$tdm/hello-pack");
     like $c, qr/"Moo\/sification\.pm"=>/, 'Moo pack bundles Moo';
+    unlike $c, $generator, 'pack only bundles the modules the trace saw load';
+
+    ($out, $rc) = run_cli('pack', '--whole-dists', '--no-compress',
+        '-o', "$tdm/hello-pack", '--lib', "$tdm/lib", "$tdm/hello.pl");
+    is $rc, 0, 'Moo pack --whole-dists builds' or diag $out;
+    like file_content("$tdm/hello-pack"), $generator,
+        '--whole-dists bundles all of Moo';
+
+    ($out, $rc) = run_cli('pack', '--run', '--no-compress', '-o', "$tdm/hello-pack",
+        '--lib', "$tdm/lib", "$tdm/hello.pl");
+    is $rc, 0, 'Moo pack --run builds' or diag $out;
+    like $out, qr/^Hello, world!$/m, '--run runs the script';
+    $c = file_content("$tdm/hello-pack");
+    like $c, $generator, '--run bundles modules loaded at runtime';
     unlike $c, qr/"(?:Moo\/HandleMoose|Moose|Class\/MOP)\.pm"=>/,
         'Moo pack leaves out Moo::HandleMoose and Moose';
+    unlike $c, qr/"Class\/XSAccessor\.pm"=>/, '--run leaves out XS modules';
     local $ENV{PERL5LIB};
     local $ENV{PERL5OPT};
     my $pack_cmd = join ' ', shq($^X), shq("$tdm/hello-pack");
     my @run = `$pack_cmd 2>&1`;
-    is $run[0], "Hello, world!\n", 'Moo pack runs' or diag @run;
+    is $run[0], "Hello, world!\n", 'Moo pack --run runs' or diag @run;
+    # the XS modules are left out on purpose, so they load from outside
+    my @outside = grep { !$is_core->($_) && !m{^(?:Class/XSAccessor|XString)\b} }
+        map { /^INC (\S+) / ? $1 : () } @run;
+    is_deeply \@outside, [], 'Moo pack --run loads only XS modules from outside';
+}
+
+# ── --target-perl: a module core on this perl but not on the target is
+# bundled.  JSON::PP is core from perl 5.14.
+{
+    my $tdt = tempdir(CLEANUP => 1);
+    write_fixture("$tdt/json.pl", "use JSON::PP;\nprint JSON::PP->new->encode([1]), \"\\n\";\n");
+    my ($out, $rc) = run_cli('pack', '--no-compress', '-o', "$tdt/json-pack",
+        '--lib', "$tdt/lib", "$tdt/json.pl");
+    is $rc, 0, 'JSON::PP pack builds' or diag $out;
+    unlike file_content("$tdt/json-pack"), qr/"JSON\/PP\.pm"=>/,
+        'a core module is left out';
+    for my $v ('5.10', '5.010', 'v5.10.1') {
+        ($out, $rc) = run_cli('pack', '--target-perl', $v, '--no-compress',
+            '-o', "$tdt/json-pack", '--lib', "$tdt/lib", "$tdt/json.pl");
+        is $rc, 0, "JSON::PP pack --target-perl $v builds" or diag $out;
+        like file_content("$tdt/json-pack"), qr/"JSON\/PP\.pm"=>/,
+            "--target-perl $v bundles a module that is not core there";
+    }
+    ($out, $rc) = run_cli('pack', '--target-perl', '5.1x', "$tdt/json.pl");
+    isnt $rc, 0, '--target-perl rejects a bad version';
+    like $out, qr/--target-perl wants a perl version/, '... and says why';
+    my $cmd = join ' ', shq($^X), shq("$tdt/json-pack");
+    is `$cmd`, "[1]\n", 'the JSON::PP bundle runs';
 }
 
 # ── gated, included and excluded modules.  Moo::HandleMoose is only bundled
@@ -933,7 +979,7 @@ BOOT
     like $out, qr/^slimpack: 1 module and the script: \d+ bytes of source$/m, '--progress: source size';
     like $out, qr/^slimpack: minified: \d+ bytes$/m, '--progress: minified size';
     like $out, qr/^slimpack: compressed: \d+ bytes$/m, '--progress: compressed size';
-    like $out, qr/^slimpack: wrote \Q$tdp\E\/packed \(\d+ bytes\)$/m, '--progress: output size';
+    like $out, qr/^slimpack: wrote \Q$tdp\E\/packed \(\d+ bytes\) with the loading code$/m, '--progress: output size';
     unlike $out, qr/\e\[K/, 'no terminal codes when STDERR is not a terminal';
     ($out, $rc) = run_cli('--progress', '-q', @args);
     is $out, '', '-q silences --progress';

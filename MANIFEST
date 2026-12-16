@@ -3,6 +3,7 @@ bin/slimpack
 Changes
 lib/App/SlimPacker.pm
 lib/App/SlimPacker/Minify.pm
+lib/App/SlimPacker/Trace.pm
 LICENSE
 Makefile.PL
 MANIFEST
