@@ -429,6 +429,39 @@ print &Foo::Util::shout('ok'), "\n";
     like $out, qr/&cq::cx::shout\(/, 'qualified &-call follows module rename with subs kept';
 }
 
+# ── method calls with a qualified name.  `$o->SUPER::meth` resolves through
+# @ISA at run time, so no rename can follow it: the name must be frozen
+# bundle-wide.  `$o->Pkg::meth` (parens or not) calls exactly Pkg::meth, so
+# its tail follows the sub rename; it used to be left alone, which broke as
+# soon as the definition was renamed (Curses::UI's event_onfocus).
+{
+    my $widget = q{package My::Widget;
+sub event_onfocus { $_[0]->{focused} = 1 }
+sub event_onblur { $_[0]->{focused} = 0 }
+1;
+};
+    my $container = q{package My::Container;
+our @ISA = ('My::Widget');
+sub event_onfocus { my $this = shift; $this->SUPER::event_onfocus; $this->{cf} = 1 }
+sub event_onblur { my $this = shift; $this->SUPER::event_onblur(); $this->{cf} = 0 }
+sub redraw { my $this = shift; $this->event_onfocus; 1 }
+1;
+};
+    my (undef, undef, $gsubs) = collect_bundle_globals($widget, $container, {});
+    ok !exists $gsubs->{event_onfocus}, 'sub called via paren-less SUPER:: is frozen';
+    ok !exists $gsubs->{event_onblur},  'parenthesized SUPER:: call freezes too';
+    ok exists $gsubs->{redraw}, 'a sub never called via SUPER:: still renames';
+
+    my $src = q{package My::Container;
+sub poke { my $this = shift; $this->My::Widget::event_onblur; $this->My::Widget::event_onblur(1) }
+1;
+};
+    my $out = process($src, global_subs => { event_onblur => 'z9' }, rewrite => 1);
+    like $out, qr/->My::Widget::z9;/,   'paren-less qualified method call follows the sub rename';
+    like $out, qr/->My::Widget::z9\(/,  'parenthesized qualified method call follows it too';
+    unlike $out, qr/event_onblur/,      'no stale name left at the call sites';
+}
+
 # Sub::Quote installs constant subs by glob assignment without a \&
 # (*_CAN_X = defined &builtin::is_bool ? $TRUE : $FALSE).  The glob and its
 # callers must be renamed together, or the callers end up calling a sub that

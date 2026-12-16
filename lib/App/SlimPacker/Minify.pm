@@ -213,6 +213,10 @@ sub _sub_word_context {
     if ($qualified) {
         return 1 if $prev && $prev->content eq 'sub';
         return 1 if $prev && $prev->content eq '&';
+        # `$o->Pkg::meth` with or without parens calls exactly Pkg::meth
+        # (no dispatch), so the tail follows the rename; a name reached
+        # through SUPER:: is frozen, so it has no map entry to apply.
+        return 1 if $prev && $prev->content eq '->';
         return 1 if $next && $next->isa('PPI::Structure::List');
         return 0;
     }
@@ -712,7 +716,17 @@ sub _record_word_site {
                    || $st->isa('PPI::Statement::Package'));
     return if $tok->parent && $tok->parent->isa('PPI::Structure::Subscript');
     my $prev = _prev_sig_sib($tok);
-    return if $prev && ($prev->content eq '->' || $prev->content eq 'sub');
+    if ($prev && $prev->content eq '->') {
+        # A qualified method call (`$o->Pkg::meth`, `$o->SUPER::meth`) names
+        # the sub through a package, so it counts as a qualified site —
+        # SUPER:: freezes the name, since @ISA resolves it only at run time.
+        # A plain method name leaves no evidence (its literal receiver is
+        # recorded when the receiver's own word is seen).
+        push @$sites, ['qual', substr($1, 0, -2), $2]
+            if $c =~ /^((?:[A-Za-z_]\w*::)+)([A-Za-z_]\w*)$/;
+        return;
+    }
+    return if $prev && $prev->content eq 'sub';
     my $next = _next_sig_sib($tok);
     if ($next && $next->isa('PPI::Token::Operator') && $next->content eq '->') {
         # Literal receiver: record the method against the class.

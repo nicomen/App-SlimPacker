@@ -1074,4 +1074,66 @@ BOOT
     }
 }
 
+# ── a method called via SUPER:: keeps its name under --rename-subs; the
+#    definition was renamed while the SUPER:: call site was not, so the
+#    bundle died with "Can't locate object method" (Curses::UI's
+#    $this->SUPER::event_onfocus).  A ->Pkg::meth call follows the rename.
+{
+    my $tds = tempdir(CLEANUP => 1);
+    mkpath(["$tds/lib/My", "$tds/fatlib"]);
+    write_fixture("$tds/lib/My/Widget.pm", <<'WIDGET');
+package My::Widget;
+sub new { bless {}, shift }
+sub event_onfocus()
+{
+    my $this = shift;
+    $this->{focused} = 1;
+    return $this;
+}
+sub event_onblur()
+{
+    my $this = shift;
+    $this->{focused} = 0;
+    return $this;
+}
+1;
+WIDGET
+    write_fixture("$tds/lib/My/Container.pm", <<'CONTAINER');
+package My::Container;
+use My::Widget;
+our @ISA = ('My::Widget');
+sub focus
+{
+    my $this = shift;
+    $this->event_onfocus;
+    return $this;
+}
+sub event_onfocus()
+{
+    my $this = shift;
+    $this->SUPER::event_onfocus;
+    $this->{container_focused} = 1;
+    return $this;
+}
+1;
+CONTAINER
+    write_fixture("$tds/boot.pl", <<'BOOT');
+use My::Container;
+my $c = My::Container->new;
+$c->focus;
+$c->My::Widget::event_onblur;
+print "$c->{focused} $c->{container_focused}\n";
+BOOT
+    my ($out, $rc) = run_cli('--rename-modules', '--no-compress',
+        '-o', "$tds/packed",
+        '--lib', "$tds/lib", '--fatlib', "$tds/fatlib", "$tds/boot.pl");
+    is $rc, 0, 'SUPER:: bundle builds' or diag $out;
+    my $c = file_content("$tds/packed");
+    like $c, qr/SUPER::event_onfocus/, 'SUPER::-called method keeps its name';
+    unlike $c, qr/event_onblur/,
+        'a ->Pkg::meth call follows the sub rename with its definition';
+    my $run = join ' ', shq($^X), shq("$tds/packed");
+    is join('', `$run 2>&1`), "0 1\n", 'SUPER:: bundle runs';
+}
+
 done_testing;
