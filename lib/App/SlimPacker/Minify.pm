@@ -910,22 +910,25 @@ sub _apply_renames {
     while ($tok) {
         my $ref = ref($tok);
 
-        if (%submap && $ref eq 'PPI::Token::Symbol'
-         && $tok->content =~ /^&((?:[A-Za-z_]\w*::)*)([A-Za-z_]\w*)$/) {
-            # &name / &Pkg::name / \&Pkg::name are direct sub references.
-            if (defined(my $new = $submap{$2})) {
-                $tok->set_content('&' . $1 . $new);
-            }
-        } elsif (%submap && $ref eq 'PPI::Token::Symbol'
-                 && $tok->content =~ /^\*((?:[A-Za-z_]\w*::)*)([A-Za-z_]\w*)$/
-                 && defined($submap{$2})) {
-            # A glob named like a mapped sub (*alias = \&sub, *CONST = $code,
+        if ((%submap || $mods->{pkgs}) && $ref eq 'PPI::Token::Symbol'
+         && $tok->content =~ /^([&*])((?:[A-Za-z_]\w*::)*)([A-Za-z_]\w*)$/) {
+            # &name / &Pkg::name / \&Pkg::name are direct sub references.  A
+            # glob named like a mapped sub (*alias = \&sub, *CONST = $code,
             # local *name) is renamed in step with the calls, so the sub it
-            # installs and every caller agree.  A data alias (*g = \@arr) is
-            # left alone.
-            if ((_glob_assign_kind($tok) // '') ne 'data') {
-                $tok->set_content('*' . $1 . $submap{$2});
+            # installs and every caller agree; a data alias (*g = \@arr)
+            # keeps its name.  The package qualifier follows the module
+            # rename either way, like any other Pkg:: reference.
+            my ($sigil, $qual, $base) = ($1, $2, $3);
+            if ($mods->{pkgs} && length $qual) {
+                (my $pkg = $qual) =~ s/::\z//;
+                my $ren = rename_module_name($pkg, $mods);
+                $qual = $ren . '::' if defined $ren && $ren ne $pkg;
             }
+            my $new = $submap{$base};
+            undef $new if defined $new && $sigil eq '*'
+                && (_glob_assign_kind($tok) // '') eq 'data';
+            my $rebuilt = $sigil . $qual . (defined $new ? $new : $base);
+            $tok->set_content($rebuilt) if $rebuilt ne $tok->content;
         } elsif (($rename_vars || $gmap || $mods->{pkgs}) && ($ref eq 'PPI::Token::Symbol' || $ref eq 'PPI::Token::ArrayIndex')) {
             my ($sigil, $name) = $tok->content =~ /^((?:\$#|[\$\@\%]))(.+)$/ or do {
                 $tok = $tok->next_token; next;

@@ -939,4 +939,33 @@ BOOT
     is $out, '', '-q silences --progress';
 }
 
+# ── a fully qualified &Pkg::sub() call follows the module rename; the
+#    qualifier used to keep the old package name, with and without
+#    --rename-subs (gh#4).
+{
+    my $tdq = tempdir(CLEANUP => 1);
+    mkpath(["$tdq/lib/Foo", "$tdq/fatlib"]);
+    write_fixture("$tdq/lib/Foo/Util.pm", <<'UTIL');
+package Foo::Util;
+sub shout { uc $_[0] }
+1;
+UTIL
+    write_fixture("$tdq/boot.pl", <<'BOOT');
+use Foo::Util;
+my $ref = \&Foo::Util::shout;
+print &Foo::Util::shout('ok'), " ", $ref->('ref'), "\n";
+BOOT
+    for my $opts (['--rename-modules'],
+                  ['--rename-modules', '--no-rename-subs']) {
+        my ($out, $rc) = run_cli(@$opts, '--no-compress', '-o', "$tdq/packed",
+            '--lib', "$tdq/lib", '--fatlib', "$tdq/fatlib", "$tdq/boot.pl");
+        is $rc, 0, "qualified &-call bundle builds (@$opts)" or diag $out;
+        unlike file_content("$tdq/packed"), qr/&Foo::Util::/,
+            "qualified &-call follows the module rename (@$opts)";
+        my $run = join ' ', shq($^X), shq("$tdq/packed");
+        is join('', `$run 2>&1`), "OK REF\n",
+            "qualified &-call bundle runs (@$opts)";
+    }
+}
+
 done_testing;

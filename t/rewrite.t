@@ -398,6 +398,37 @@ my %g;
     like $out, qr/\*\w+\s*=\s*\\%g/,       'array glob not treated as sub alias';
 }
 
+# ── qualified &Pkg::sub and *Pkg::name symbols follow the module rename.
+# The package qualifier used to keep its old name (so &Foo::Util::shout became
+# &Foo::Util::a while the sub moved to the renamed package), and with an empty
+# sub map (--no-rename-subs) it was not rewritten at all.
+{
+    my $src = q{package Foo::Util;
+sub shout { uc $_[0] }
+*Foo::Util::yell  = \&Foo::Util::shout;
+*Foo::Util::words = q{raw};
+print &Foo::Util::shout('ok'), "\n";
+1;
+};
+    my $mods = {
+        map  => { 'Foo' => 'cq', 'Util' => 'cx' },
+        pkgs => ['Foo::Util'],
+        rev  => { 'cq::cx' => 'Foo::Util' },
+    };
+    my $submap = { shout => 'z1', yell => 'z2', words => 'z3' };
+    my $out = process($src, global_subs => $submap, global_modules => $mods,
+        rewrite => 1);
+    like $out, qr/&cq::cx::z1\(/,              'qualified &-call follows module and sub rename';
+    like $out, qr/\*cq::cx::z2=\s*\\&cq::cx::z1/, 'qualified glob alias follows both renames';
+    like $out, qr/\*cq::cx::words=q\{raw\}/,   'data glob keeps its name but follows the module rename';
+    unlike $out, qr/Foo::Util/,                'no original package name left on symbols';
+
+    # --no-rename-subs: the sub map is empty, the qualifier is still renamed
+    $out = process($src, global_subs => {}, global_modules => $mods,
+        rewrite => 1);
+    like $out, qr/&cq::cx::shout\(/, 'qualified &-call follows module rename with subs kept';
+}
+
 # Sub::Quote installs constant subs by glob assignment without a \&
 # (*_CAN_X = defined &builtin::is_bool ? $TRUE : $FALSE).  The glob and its
 # callers must be renamed together, or the callers end up calling a sub that
