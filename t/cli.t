@@ -11,6 +11,7 @@ use File::Path qw(mkpath);
 use lib "$FindBin::Bin/../lib";
 use lib "$FindBin::Bin/lib";
 use ShellQuote qw(shq);
+use App::SlimPacker ();
 
 my $LIB = "$FindBin::Bin/../lib";
 my $CLI = "$FindBin::Bin/../bin/slimpack";
@@ -54,6 +55,11 @@ my ($td, $out, $rc);
     is $rc, 0, '--help exits 0';
     like $out, qr/Usage: slimpack/, '--help shows usage';
     like $out, qr/Commands:/,       '--help lists the subcommands';
+
+    # -- version
+    ($out, $rc) = run('--version');
+    is $rc, 0, '--version exits 0';
+    like $out, qr/^slimpack \Q$App::SlimPacker::VERSION\E\n\z/, '--version prints the version';
 
     # -- default command is pack (full fatpack pipeline)
     ($out, $rc) = run('-o', "$td/packed", '--lib', "$td/lib", "$td/bin/myapp");
