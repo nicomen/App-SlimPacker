@@ -11,6 +11,8 @@ use Test::More;
 use FindBin;
 use File::Temp qw(tempdir);
 use File::Path qw(mkpath);
+use Config;
+use Cwd;
 
 use lib "$FindBin::Bin/lib";
 use ShellQuote qw(shq);
@@ -61,12 +63,15 @@ SCRIPT
 my $out_file = "$td/run/packed.pl";
 my $cmd = join ' ', map { shq($_) } $^X, "-I$LIB", $CLI, 'pack', '-q',
     '--lib', "$td/lib", '--exclude', 'Ex', '-o', $out_file, '--', "$td/script.pl";
-my $out = do { local $ENV{PERL5LIB} = join ':', "$td/lib", "$td/ext", $ENV{PERL5LIB} // (); `$cmd 2>&1` };
+my $out = do { local $ENV{PERL5LIB} = join $Config{path_sep}, "$td/lib", "$td/ext", $ENV{PERL5LIB} // (); `$cmd 2>&1` };
 is $? >> 8, 0, 'packs' or diag $out;
 
 # Run from elsewhere, with only the left-out module on @INC.
 my $run = join ' ', map { shq($_) } $^X, "-I$td/ext", $out_file;
-my $got = do { local $ENV{PERL5LIB}; `cd \Q$td/run\E && $run 2>&1` };
+my $cwd = getcwd();
+chdir "$td/run" or die "chdir $td/run: $!";
+my $got = do { local $ENV{PERL5LIB}; `$run 2>&1` };
+chdir $cwd or die "chdir $cwd: $!";
 is $got, "hello\n", 'a method renamed under --rename-subs keeps working where its class imports a short name';
 
 done_testing;
