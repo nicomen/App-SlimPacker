@@ -1,7 +1,7 @@
 package App::SlimPacker::Trace;
 use strict;
 use warnings;
-our $VERSION = '0.14';
+our $VERSION = '0.15';
 
 # Loaded with -M by slimpack --run.  When the script ends, writes every
 # module it loaded, at compile time or while running, to the file named in

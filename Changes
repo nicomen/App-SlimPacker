@@ -1,6 +1,6 @@
 Revision history for App-SlimPacker
 
-0.15
+0.15  2026-12-17
     - Fix: a renamed sub never takes a name that a module left out of the
       bundle exports into a bundled package; a Curses::UI method renamed
       to nl was shadowed by the nl Curses exports, so calling it died
