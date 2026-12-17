@@ -15,7 +15,7 @@ use Config;
 use Cwd;
 
 use lib "$FindBin::Bin/lib";
-use ShellQuote qw(shq);
+use RunPerl qw(perl_all);
 
 my $LIB = "$FindBin::Bin/../lib";
 my $CLI = "$FindBin::Bin/../bin/slimpack";
@@ -61,16 +61,16 @@ print Child->new->greet, "\n";
 SCRIPT
 
 my $out_file = "$td/run/packed.pl";
-my $cmd = join ' ', map { shq($_) } $^X, "-I$LIB", $CLI, 'pack', '-q',
-    '--lib', "$td/lib", '--exclude', 'Ex', '-o', $out_file, '--', "$td/script.pl";
-my $out = do { local $ENV{PERL5LIB} = join $Config{path_sep}, "$td/lib", "$td/ext", $ENV{PERL5LIB} // (); `$cmd 2>&1` };
+my @cmd = ("-I$LIB", $CLI, 'pack', '-q',
+    '--lib', "$td/lib", '--exclude', 'Ex', '-o', $out_file, '--', "$td/script.pl");
+my $out = do { local $ENV{PERL5LIB} = join $Config{path_sep}, "$td/lib", "$td/ext", $ENV{PERL5LIB} // (); perl_all(@cmd) };
 is $? >> 8, 0, 'packs' or diag $out;
 
 # Run from elsewhere, with only the left-out module on @INC.
-my $run = join ' ', map { shq($_) } $^X, "-I$td/ext", $out_file;
+my @run = ("-I$td/ext", $out_file);
 my $cwd = getcwd();
 chdir "$td/run" or die "chdir $td/run: $!";
-my $got = do { local $ENV{PERL5LIB}; `$run 2>&1` };
+my $got = do { local $ENV{PERL5LIB}; perl_all(@run) };
 chdir $cwd or die "chdir $cwd: $!";
 is $got, "hello\n", 'a method renamed under --rename-subs keeps working where its class imports a short name';
 

@@ -16,6 +16,7 @@ WriteMakefile(
         'Module::CoreList' => '3.07',    # first release with is_core()
     },
     TEST_REQUIRES    => {
+        'Capture::Tiny' => 0,
         'Test::More' => '0.88',
     },
     META_MERGE       => {

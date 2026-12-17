@@ -5,6 +5,8 @@ use Test::More;
 use FindBin;
 
 use lib "$FindBin::Bin/../lib";
+use lib "$FindBin::Bin/lib";
+use RunPerl qw(perl_all);
 use App::SlimPacker qw(process process_deps minify_file collect_bundle_globals);
 
 # App::SlimPacker::process's optional rewrite pass (rewrite => 1) makes code
@@ -190,7 +192,7 @@ PERL
     my $run = sub {
         my ($fh, $f) = File::Temp::tempfile(SUFFIX => '.pl');
         print $fh $_[0]; close $fh or return "write-fail";
-        my $got = `$^X $f 2>&1`; unlink $f; return $got;
+        my $got = perl_all($f); unlink $f; return $got;
     };
     is $run->($min), $run->($src), 'rewritten program runs identically';
 }

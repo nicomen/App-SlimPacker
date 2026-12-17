@@ -5,6 +5,8 @@ use Test::More;
 use FindBin;
 
 use lib "$FindBin::Bin/../lib";
+use lib "$FindBin::Bin/lib";
+use RunPerl qw(perl_all);
 use App::SlimPacker qw(process name_gen needs_space pack_string
     rename_module_name rename_module_path collect_bundle_globals);
 
@@ -448,7 +450,7 @@ print "$_";};
     my $run = sub {
         my ($fh, $f) = File::Temp::tempfile(SUFFIX => '.pl');
         print $fh $_[0]; close $fh or return "write-fail";
-        my $got = `$^X $f 2>&1`; unlink $f; return $got;
+        my $got = perl_all($f); unlink $f; return $got;
     };
     is $run->($out), $run->($src), 'minified local global prints identically to original';
 

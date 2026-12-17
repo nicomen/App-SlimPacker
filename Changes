@@ -2,6 +2,8 @@ Revision history for App-SlimPacker
 
 0.16
     - New: slimpack --version prints the version.
+    - Fix: slimpack runs the script it traces without a shell, so paths with
+      characters that cmd.exe treats specially no longer need quoting.
 
 0.15  2026-12-17
     - Fix: a renamed sub never takes a name that a module left out of the

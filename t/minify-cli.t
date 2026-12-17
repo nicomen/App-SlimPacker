@@ -7,7 +7,7 @@ use File::Temp qw(tempdir);
 
 use lib "$FindBin::Bin/../lib";
 use lib "$FindBin::Bin/lib";
-use ShellQuote qw(shq);
+use RunPerl qw(perl_all perl_out);
 
 my $LIB    = "$FindBin::Bin/../lib";
 my $CLI    = "$FindBin::Bin/../bin/slimpack";
@@ -18,8 +18,8 @@ my $MINIFY = "$FindBin::Bin/../bin/minify";
 # share App::SlimPacker::minify_file.
 sub run_cli {
     my ($bin, @args) = @_;
-    my $cmd = join ' ', map { shq($_) } $^X, "-I$LIB", $bin, @args;
-    my $out = `$cmd 2>&1`;
+    my @cmd = ("-I$LIB", $bin, @args);
+    my $out = perl_all(@cmd);
     my $rc  = $? >> 8;
     return ($out, $rc);
 }
@@ -57,7 +57,7 @@ like $out, qr/Hello/,        'minify keeps the code';
 unlike $out, qr/trailing comment/, 'minify strips comments';
 unlike $out, qr/\$longname/, 'minify renames my variables by default';
 write_fixture("$TD/run.pl", $out);
-is `"$^X" "$TD/run.pl"`, "Hello, world!\n", 'minified hello.pl runs standalone';
+is perl_out("$TD/run.pl"), "Hello, world!\n", 'minified hello.pl runs standalone';
 
 # -- --minify flag behaves identically to the subcommand
 my ($flag_out, $flag_rc) = run_cli($CLI, '--minify', "$TD/hello.pl");
@@ -87,7 +87,7 @@ is $out, $def_out, 'minify --no-rewrite matches the default (off) output';
 ($out, $rc) = run_cli($CLI, 'minify', '-o', "$TD/out.pl", "$TD/hello.pl");
 is $rc, 0, 'minify -o exits 0';
 ok -f "$TD/out.pl", 'minify -o writes the output file';
-is `"$^X" "$TD/out.pl"`, "Hello, world!\n", 'minify -o output runs standalone';
+is perl_out("$TD/out.pl"), "Hello, world!\n", 'minify -o output runs standalone';
 
 # -- multiple inputs go to STDOUT, each minified
 ($out, $rc) = run_cli($CLI, 'minify', "$TD/a.pl", "$TD/b.pl");
@@ -121,12 +121,12 @@ like $out, qr/^#!/,          'bin/minify keeps the shebang line';
 unlike $out, qr/trailing comment/, 'bin/minify strips comments';
 unlike $out, qr/\$longname/, 'bin/minify renames my variables by default';
 write_fixture("$TD/minified.pl", $out);
-is `"$^X" "$TD/minified.pl"`, "Hello, world!\n", 'bin/minify output runs standalone';
+is perl_out("$TD/minified.pl"), "Hello, world!\n", 'bin/minify output runs standalone';
 
 ($out, $rc) = run_cli($MINIFY, '-o', "$TD/minified2.pl", "$TD/hello.pl");
 is $rc, 0, 'bin/minify -o exits 0';
 ok -f "$TD/minified2.pl", 'bin/minify -o writes the output file';
-is `"$^X" "$TD/minified2.pl"`, "Hello, world!\n", 'bin/minify -o output runs standalone';
+is perl_out("$TD/minified2.pl"), "Hello, world!\n", 'bin/minify -o output runs standalone';
 
 ($out, $rc) = run_cli($MINIFY, '--no-rename', "$TD/hello.pl");
 is $rc, 0, 'bin/minify --no-rename exits 0';

@@ -6,6 +6,8 @@ use FindBin;
 use File::Temp ();
 
 use lib "$FindBin::Bin/../lib";
+use lib "$FindBin::Bin/lib";
+use RunPerl qw(perl_all);
 use App::SlimPacker qw(process);
 
 # Whitespace-collapse can only be tested against real Perl semantics: rewrite
@@ -20,7 +22,7 @@ sub compiles {
     my ($fh, $f) = File::Temp::tempfile(SUFFIX => '.pl');
     print $fh $code;
     close $fh;
-    my $inc = `$^X -c "$f" 2>&1`;   # -c reports through STDERR; harvest it
+    my $inc = perl_all('-c', "$f");   # -c reports through STDERR; harvest it
     my $rc  = $? >> 8;
     unlink $f;
     return $rc == 0;
@@ -31,7 +33,7 @@ sub run_perl {
     my ($fh, $f) = File::Temp::tempfile(SUFFIX => '.pl');
     print $fh $code;
     close $fh;
-    my $got = `$^X $f 2>&1`;
+    my $got = perl_all($f);
     my $rc  = $? >> 8;
     unlink $f;
     return ($got, $rc);
