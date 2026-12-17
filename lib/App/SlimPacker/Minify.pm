@@ -1750,7 +1750,8 @@ sub collect_bundle_globals {
     if (ref $args[-1] eq 'HASH') { %opts = %{ pop @args } }
     my @sources = @args;
     my (%globals, %lexicals, %in_string, %in_string_word, %subs, %words, %pkgs,
-        %data_globs, %xs_pkgs, %mod_in_string, %sub_defs, @sub_sites, %sub_protocol);
+        %data_globs, %xs_pkgs, %mod_in_string, %sub_defs, @sub_sites,
+        %sub_protocol, %used_mods);
     for my $src (@sources) {
         next unless defined $src;
         my $doc = PPI::Document->new(\$src) or next;
@@ -1761,6 +1762,21 @@ sub collect_bundle_globals {
         _collect_sub_sites($doc, \%sub_defs, \@sub_sites, \%sub_protocol,
                            $opts{rename_exports});
         $xs_pkgs{$_} = 1 for _xs_packages($doc);
+        for my $inc (@{ $doc->find('PPI::Statement::Include') || [] }) {
+            $used_mods{ $inc->module } = 1
+                if $inc->type eq 'use' && defined $inc->module && length $inc->module;
+        }
+    }
+    # Names that modules OUTSIDE the bundle export into bundled packages
+    # (`use Curses;` where Curses stays out as XS): they appear nowhere in
+    # the bundled source, yet a method renamed onto one of them is shadowed
+    # by the import at dispatch time.  The caller's foreign_exports callback
+    # looks those exports up — that takes loading the module, which pure
+    # source analysis cannot do.
+    my %avoid;
+    if (my $fx = $opts{foreign_exports}) {
+        my @foreign = sort grep { !$pkgs{$_} } keys %used_mods;
+        %avoid = map { $_ => 1 } $fx->(@foreign) if @foreign;
     }
     # Freeze sub names whose references can resolve outside the bundle
     # (decided against the full pre-prune package list: XS packages are still
@@ -1775,7 +1791,7 @@ sub collect_bundle_globals {
     for my $p (keys %pkgs) {
         delete $pkgs{$p} if grep { $p eq $_ || index($p, "${_}::") == 0 } keys %keep_pkg;
     }
-    my @disallowed = (keys %lexicals, keys %in_string);
+    my @disallowed = (keys %lexicals, keys %in_string, keys %avoid);
     my %disallowed = map { $_ => 1 } @disallowed;
     my %map;
     my $counter = 0;
@@ -1799,7 +1815,8 @@ sub collect_bundle_globals {
         next if $data_globs{$name};
         next if $sub_frozen->{$name};
         my $short;
-        do { $short = name_gen($scounter++) } while _sub_short_taken($short, \%words);
+        do { $short = name_gen($scounter++) }
+            while _sub_short_taken($short, \%words) || $avoid{$short};
         $subs_map{$name} = $short;
     }
     # Module-rename struct: every namespace component of a declared bundled

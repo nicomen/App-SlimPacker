@@ -15,5 +15,6 @@ t/lib/ShellQuote.pm
 t/minify-cli.t
 t/minify-module.t
 t/minify.t
+t/rename-imported.t
 t/rewrite.t
 t/syntax.t

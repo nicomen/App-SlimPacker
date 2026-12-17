@@ -1,5 +1,11 @@
 Revision history for App-SlimPacker
 
+0.15
+    - Fix: a renamed sub never takes a name that a module left out of the
+      bundle exports into a bundled package; a Curses::UI method renamed
+      to nl was shadowed by the nl Curses exports, so calling it died
+      with "Curses function 'nl' called with too many arguments".
+
 0.14  2026-12-16
     - Fix: a method called via SUPER:: keeps its name under --rename-subs;
       the definition was renamed while the SUPER:: call was not, so e.g.

@@ -754,6 +754,27 @@ sub _decide_bundle_set {
     return ($main, @paths_to_bundle);
 }
 
+# The @EXPORT/@EXPORT_OK names of modules the bundle uses but does not carry
+# (core, --exclude, XS): their imports land in bundled packages at run time,
+# where a generated short name must not collide with them.  Loading each
+# module is how its exports are found; the packed script loads these modules
+# at run time anyway, and one it cannot load is skipped.
+sub _foreign_export_names {
+    my (@mods) = @_;
+    my @names;
+    for my $mod (@mods) {
+        next unless $mod =~ /^[A-Za-z_]\w*(?:::\w+)*\z/;
+        my $path = _mod_to_path($mod);
+        local $SIG{__WARN__} = sub {};
+        next unless eval { require $path; 1 };
+        no strict 'refs';
+        push @names, grep { /^[A-Za-z_]\w*\z/ }
+                     map { (my $n = $_) =~ s/^&//; $n }
+                     @{"${mod}::EXPORT"}, @{"${mod}::EXPORT_OK"};
+    }
+    return @names;
+}
+
 # Bundle-aware re-minify.  --rewrite renames `our` package globals too;
 # --rename-subs renames sub/method names (and, with --rename-exports, the
 # export/import protocol strings — on by default).  Both need the whole
@@ -785,7 +806,9 @@ sub _reminify_bundle {
                    map  { _path_to_mod($meta->{$_}{inc_key}) } @$paths;
         ($gmap, $glex, $gsubs, $gmods) = collect_bundle_globals(@srcs,
             { rename_exports => $O{rename_exports},
-              keep_module_names => \@keep });
+              keep_module_names => \@keep,
+              ($O{rename_subs} || $O{rename_vars}
+                  ? (foreign_exports => \&_foreign_export_names) : ()) });
         # --no-rename-vars / --no-rename-subs mean OFF for the bundle maps too:
         # applying them anyway renames declarations whose readers (interpolated,
         # cross-package, export-protocol) keep the old name.
