@@ -14,9 +14,9 @@ WriteMakefile(
         'PPI'              => '1.277',  # older PPI mis-parses `CONST ? OTHER_CONST : ...`
         'App::FatPacker'   => 0,
         'Module::CoreList' => '3.07',    # first release with is_core()
+        'IPC::Run3'        => 0,
     },
     TEST_REQUIRES    => {
-        'Capture::Tiny' => 0,
         'Test::More' => '0.88',
     },
     META_MERGE       => {

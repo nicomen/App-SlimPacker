@@ -5,7 +5,6 @@ use File::Find;
 use File::Temp qw(tempdir);
 use File::Spec ();
 use Getopt::Long ();
-use IO::Handle ();
 use FindBin;
 use lib "$FindBin::Bin/../lib";
 # App::SlimPacker (and PPI) is loaded lazily: only pack/bundle need it. The
@@ -394,16 +393,11 @@ sub _trace {
         '-MApp::FatPacker::Trace=' . join ',', $opt{output} || '>&STDOUT', @{ $opt{use} || [] };
     # the bundle resolves modules from --lib, so the trace must see it too
     my @cmd  = ($^X, '-I' . File::Spec->rel2abs($O{lib}), @$args);
+    # IPC::Run3 runs @cmd without a shell, and on Windows quotes each
+    # argument the way the child will split them again
+    require IPC::Run3;
     my $list = '';
-    if ($opt{output}) {
-        system @cmd;
-    } else {
-        require File::Temp;
-        my $out = File::Temp->new;
-        _system_stdout_to($out, @cmd);
-        seek $out, 0, 0;
-        $list = do { local $/; <$out> };
-    }
+    IPC::Run3::run3(\@cmd, undef, $opt{output} ? undef : \$list);
     die "slimpack: $script does not compile (see above), nothing was written\n" if $?;
     return $list;
 }
@@ -422,8 +416,9 @@ sub _run_trace {
     my ($fh, $list_file) = File::Temp::tempfile(UNLINK => 1);
     close $fh;
     local $ENV{SLIMPACK_TRACE} = $list_file;
-    _system_stdout_to(\*STDERR, $^X, '-I' . File::Spec->rel2abs($O{lib}),
-        "-I$own_lib", '-MApp::SlimPacker::Trace', @$args);
+    require IPC::Run3;
+    IPC::Run3::run3([$^X, '-I' . File::Spec->rel2abs($O{lib}), "-I$own_lib",
+        '-MApp::SlimPacker::Trace', @$args], undef, \*STDERR);
     warn "slimpack: $script exited with status ", $? >> 8,
         " while running; packing what it loaded\n" if $?;
     open $fh, '<', $list_file or die "slimpack: Cannot read $list_file: $!\n";
@@ -431,22 +426,6 @@ sub _run_trace {
     die "slimpack: $script ended without listing its modules"
         . " (exec and POSIX::_exit skip END blocks)\n" unless length $list;
     return $list;
-}
-
-# Runs @cmd without a shell, its STDOUT going to the handle $fh, and
-# leaves the exit status in $?.  The child inherits STDOUT, so pointing
-# our own STDOUT at $fh for the call works on every platform, where a
-# shell redirect would need shell quoting.
-sub _system_stdout_to {
-    my ($fh, @cmd) = @_;
-    open my $saved, '>&', \*STDOUT or die "slimpack: Cannot dup STDOUT: $!\n";
-    STDOUT->flush;
-    open STDOUT, '>&', $fh or die "slimpack: Cannot redirect STDOUT: $!\n";
-    system @cmd;
-    my $status = $?;
-    STDOUT->flush;
-    open STDOUT, '>&', $saved or die "slimpack: Cannot restore STDOUT: $!\n";
-    $? = $status;
 }
 
 # --------------------------------------------------------- packlists ----
