@@ -39,8 +39,10 @@ sub a { 'Ex::a' }
 1;
 MOD
 
-write_fixture("$td/lib/Base.pm", <<'MOD');
-package Base;
+# Not "Base": Windows filenames ignore case, so a Base.pm on @INC would
+# load in place of the core base.pm.
+write_fixture("$td/lib/Elder.pm", <<'MOD');
+package Elder;
 sub new { bless {}, shift }
 sub greet { 'hello' }
 1;
@@ -49,13 +51,13 @@ MOD
 # Inherits greet, and imports Ex's a into its own package.
 write_fixture("$td/lib/Child.pm", <<'MOD');
 package Child;
-use parent -norequire, 'Base';
+use parent -norequire, 'Elder';
 use Ex;
 1;
 MOD
 
 write_fixture("$td/script.pl", <<'SCRIPT');
-use Base;
+use Elder;
 use Child;
 print Child->new->greet, "\n";
 SCRIPT
